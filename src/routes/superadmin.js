@@ -1295,6 +1295,99 @@ router.get('/asset-types/:id', cfoOrAdmin, async (req, res) => {
 });
 
 // POST /api/superadmin/asset-types
+router.post('/asset-types/bulk-upload', cfoOrAdmin, async (req, res) => {
+  try {
+    const assets = Array.isArray(req.body.assets) ? req.body.assets : [];
+    if (!assets.length) {
+      return res.status(400).json({ success: false, message: 'No asset rows provided' });
+    }
+
+    const [agRows] = await db.query("SELECT id, name FROM capex_master_asset_group WHERE status = 'Active'");
+    const norm = (s) => String(s || '').trim().toLowerCase();
+
+    const resolveGroup = (val) => {
+      const n = norm(val);
+      if (!n) return null;
+      const byId = agRows.find(g => String(g.id) === n);
+      if (byId) return byId.id;
+      const exact = agRows.find(g => norm(g.name) === n);
+      if (exact) return exact.id;
+      if (n === 'non it' || n === 'non-it' || n === 'non_it') {
+        const nonIt = agRows.find(g => norm(g.name).includes('non'));
+        if (nonIt) return nonIt.id;
+      }
+      if (n === 'it') {
+        const it = agRows.find(g => norm(g.name) === 'it' || (norm(g.name).includes('it') && !norm(g.name).includes('non')));
+        if (it) return it.id;
+      }
+      return null;
+    };
+
+    let created = 0;
+    let updated = 0;
+    const errors = [];
+
+    for (let i = 0; i < assets.length; i++) {
+      const row = assets[i] || {};
+      const rowNum = i + 2;
+      const assetName = String(row.asset_name || row.name || row.asset_type || '').trim();
+      const groupId = resolveGroup(row.asset_group || row.group || row.group_id);
+      const sapClass = String(row.sap_asset_class || row.asset_class || '').trim() || null;
+      const blockKey = String(row.block_key || '').trim() || null;
+      const procInd = String(row.procurement_indicator || row.pro_ind || '').trim().toUpperCase() || null;
+      const rawStatus = norm(row.status);
+      const status = rawStatus === 'inactive' ? 'Inactive' : 'Active';
+
+      if (!assetName) {
+        errors.push(`Row ${rowNum}: Missing Asset Type Name`);
+        continue;
+      }
+      if (!groupId) {
+        errors.push(`Row ${rowNum}: Unknown Asset Group "${row.asset_group || row.group || ''}" (use IT or Non IT)`);
+        continue;
+      }
+
+      const [existing] = await db.query(
+        'SELECT id FROM capex_master_asset_type WHERE asset_group = ? AND LOWER(TRIM(asset_name)) = LOWER(?) LIMIT 1',
+        [groupId, assetName]
+      );
+
+      if (existing.length > 0) {
+        await db.query(
+          `UPDATE capex_master_asset_type
+           SET sap_asset_class = COALESCE(?, sap_asset_class),
+               block_key = COALESCE(?, block_key),
+               procurement_indicator = COALESCE(?, procurement_indicator),
+               status = ?,
+               updated_at = NOW()
+           WHERE id = ?`,
+          [sapClass, blockKey, procInd, status, existing[0].id]
+        );
+        updated++;
+      } else {
+        await db.query(
+          `INSERT INTO capex_master_asset_type (asset_group, asset_name, sap_asset_class, block_key, procurement_indicator, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+          [groupId, assetName, sapClass, blockKey, procInd, status]
+        );
+        created++;
+      }
+    }
+
+    res.json({
+      success: true,
+      created,
+      updated,
+      failed: errors.length,
+      errors,
+      message: `Processed ${created + updated} asset(s) (${created} created, ${updated} updated${errors.length ? `, ${errors.length} skipped` : ''}).`
+    });
+  } catch (err) {
+    console.error('[Asset Bulk Upload Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to process asset Excel upload' });
+  }
+});
+
 router.post('/asset-types', cfoOrAdmin, async (req, res) => {
   try {
     const assetName = (req.body.asset_name || req.body.name || '').trim();
