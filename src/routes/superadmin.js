@@ -1243,6 +1243,22 @@ router.get('/broad-functions', cfoOrAdmin, async (req, res) => {
   }
 });
 
+// Clean mojibake / stray control characters from text fields
+const cleanAssetText = (val) => {
+  if (val === null || val === undefined) return val;
+  return String(val)
+    .replace(/\u00e2\u0080\u0093|\u00e2\u0080\u0094|[\u2013\u2014]/g, '-')
+    .replace(/\u00c2\u00a0|\u00a0/g, ' ')
+    .replace(/[\x00-\x1F\x7F\uFFFD]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+};
+
+const hasGibberish = (val) => {
+  const s = String(val || '');
+  return /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uFFFD]/.test(s);
+};
+
 // GET /api/superadmin/asset-types - list all asset types with details (supports optional search & pagination)
 router.get('/asset-types', cfoOrAdmin, async (req, res) => {
   try {
@@ -1250,8 +1266,8 @@ router.get('/asset-types', cfoOrAdmin, async (req, res) => {
     let where = 'WHERE 1=1';
     const params = [];
     if (search) {
-      where += ' AND (at.asset_name LIKE ? OR ag.name LIKE ? OR at.block_key LIKE ? OR CAST(at.sap_asset_class AS CHAR) LIKE ?)';
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+      where += ' AND (at.asset_name LIKE ? OR ag.name LIKE ? OR at.asset_owner LIKE ? OR at.block_key LIKE ? OR CAST(at.sap_asset_class AS CHAR) LIKE ?)';
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
     }
 
     const baseSql = `
@@ -1262,7 +1278,7 @@ router.get('/asset-types', cfoOrAdmin, async (req, res) => {
     const [[{ total }]] = await db.query(`SELECT COUNT(*) as total ${baseSql}`, params);
 
     let dataSql = `
-      SELECT at.id, at.asset_name as name, at.asset_name, at.asset_group as group_id, at.asset_group,
+      SELECT at.id, at.asset_owner, at.asset_name as name, at.asset_name, at.asset_group as group_id, at.asset_group,
              ag.name as group_name, at.sap_asset_class, at.block_key, at.procurement_indicator, at.status
       ${baseSql}
       ORDER BY ag.name, at.asset_name
@@ -1275,7 +1291,15 @@ router.get('/asset-types', cfoOrAdmin, async (req, res) => {
     }
 
     const [rows] = await db.query(dataSql, dataParams);
-    res.json({ success: true, data: rows, total });
+    const cleaned = rows.map(r => ({
+      ...r,
+      asset_owner: cleanAssetText(r.asset_owner) || 'GCPL',
+      name: cleanAssetText(r.name),
+      asset_name: cleanAssetText(r.asset_name),
+      block_key: r.block_key != null ? String(r.block_key).trim() : '',
+      procurement_indicator: r.procurement_indicator != null ? String(r.procurement_indicator).trim() : '',
+    }));
+    res.json({ success: true, data: cleaned, total });
   } catch (err) {
     console.error('Asset types fetch error:', err);
     res.status(500).json({ success: false, message: 'Server error' });
@@ -1290,11 +1314,15 @@ router.get('/asset-types/:id', cfoOrAdmin, async (req, res) => {
       [req.params.id]
     );
     if (!rows.length) return res.status(404).json({ success: false, message: 'Not found' });
-    res.json({ success: true, data: rows[0] });
+    const row = rows[0];
+    row.asset_owner = cleanAssetText(row.asset_owner) || 'GCPL';
+    row.name = cleanAssetText(row.name);
+    row.asset_name = cleanAssetText(row.asset_name);
+    res.json({ success: true, data: row });
   } catch (err) { res.status(500).json({ success: false, message: 'Server error' }); }
 });
 
-// POST /api/superadmin/asset-types
+// POST /api/superadmin/asset-types/bulk-upload
 router.post('/asset-types/bulk-upload', cfoOrAdmin, async (req, res) => {
   try {
     const assets = Array.isArray(req.body.assets) ? req.body.assets : [];
@@ -1303,7 +1331,10 @@ router.post('/asset-types/bulk-upload', cfoOrAdmin, async (req, res) => {
     }
 
     const [agRows] = await db.query("SELECT id, name FROM capex_master_asset_group WHERE status = 'Active'");
-    const norm = (s) => String(s || '').trim().toLowerCase();
+    const [existingRows] = await db.query('SELECT id, asset_name FROM capex_master_asset_type');
+    const norm = (s) => cleanAssetText(s || '').toLowerCase();
+    const existingNames = new Set(existingRows.map(r => norm(r.asset_name)));
+    const seenInFile = new Set();
 
     const resolveGroup = (val) => {
       const n = norm(val);
@@ -1324,17 +1355,23 @@ router.post('/asset-types/bulk-upload', cfoOrAdmin, async (req, res) => {
     };
 
     let created = 0;
-    let updated = 0;
+    let duplicates = 0;
     const errors = [];
 
     for (let i = 0; i < assets.length; i++) {
       const row = assets[i] || {};
       const rowNum = i + 2;
-      const assetName = String(row.asset_name || row.name || row.asset_type || '').trim();
+      const rawName = row.asset_name || row.name || row.asset_type || '';
+      if (hasGibberish(rawName)) {
+        errors.push(`Row ${rowNum}: Asset Type Name contains invalid/corrupted characters`);
+        continue;
+      }
+      const assetOwner = cleanAssetText(row.asset_owner || row.company || 'GCPL') || 'GCPL';
+      const assetName = cleanAssetText(rawName);
       const groupId = resolveGroup(row.asset_group || row.group || row.group_id);
-      const sapClass = String(row.sap_asset_class || row.asset_class || '').trim() || null;
-      const blockKey = String(row.block_key || '').trim() || null;
-      const procInd = String(row.procurement_indicator || row.pro_ind || '').trim().toUpperCase() || null;
+      const sapClass = String(row.sap_asset_class || row.asset_class || '').trim();
+      const blockKey = String(row.block_key || '').trim();
+      const procInd = String(row.procurement_indicator || row.pro_ind || '').trim().toUpperCase();
       const rawStatus = norm(row.status);
       const status = rawStatus === 'inactive' ? 'Inactive' : 'Active';
 
@@ -1346,49 +1383,50 @@ router.post('/asset-types/bulk-upload', cfoOrAdmin, async (req, res) => {
         errors.push(`Row ${rowNum}: Unknown Asset Group "${row.asset_group || row.group || ''}" (use IT or Non IT)`);
         continue;
       }
-      if (blockKey && !/^\d+$/.test(blockKey)) {
-        errors.push(`Row ${rowNum}: Block Key "${blockKey}" must be numerical (e.g. 05, 07, 03)`);
+      if (!sapClass || !/^\d+$/.test(sapClass)) {
+        errors.push(`Row ${rowNum}: SAP Asset Class "${sapClass}" is required and must be numerical (e.g. 4500, 8000)`);
         continue;
       }
-      if (procInd && !['Y', 'N'].includes(procInd)) {
-        errors.push(`Row ${rowNum}: Procurement Indicator "${procInd}" must be Y or N`);
+      if (!blockKey || !/^\d+$/.test(blockKey)) {
+        errors.push(`Row ${rowNum}: Block Key "${blockKey}" is required and must be numerical (e.g. 05, 07, 03)`);
+        continue;
+      }
+      if (!procInd || !['Y', 'N'].includes(procInd)) {
+        errors.push(`Row ${rowNum}: Procurement Indicator "${procInd}" is required and must be Y or N`);
         continue;
       }
 
-      const [existing] = await db.query(
-        'SELECT id FROM capex_master_asset_type WHERE asset_group = ? AND LOWER(TRIM(asset_name)) = LOWER(?) LIMIT 1',
-        [groupId, assetName]
+      const nameKey = assetName.toLowerCase();
+      if (seenInFile.has(nameKey)) {
+        duplicates++;
+        errors.push(`Row ${rowNum}: Duplicate Asset Type "${assetName}" in uploaded file (skipped)`);
+        continue;
+      }
+      if (existingNames.has(nameKey)) {
+        duplicates++;
+        errors.push(`Row ${rowNum}: Asset Type "${assetName}" already exists (skipped)`);
+        continue;
+      }
+
+      seenInFile.add(nameKey);
+      existingNames.add(nameKey);
+
+      await db.query(
+        `INSERT INTO capex_master_asset_type (asset_owner, asset_group, asset_name, sap_asset_class, block_key, procurement_indicator, status, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+        [assetOwner, groupId, assetName, Number(sapClass), blockKey, procInd, status, req.user?.id || null]
       );
-
-      if (existing.length > 0) {
-        await db.query(
-          `UPDATE capex_master_asset_type
-           SET sap_asset_class = COALESCE(?, sap_asset_class),
-               block_key = COALESCE(?, block_key),
-               procurement_indicator = COALESCE(?, procurement_indicator),
-               status = ?,
-               updated_at = NOW()
-           WHERE id = ?`,
-          [sapClass, blockKey, procInd, status, existing[0].id]
-        );
-        updated++;
-      } else {
-        await db.query(
-          `INSERT INTO capex_master_asset_type (asset_group, asset_name, sap_asset_class, block_key, procurement_indicator, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
-          [groupId, assetName, sapClass, blockKey, procInd, status]
-        );
-        created++;
-      }
+      created++;
     }
 
     res.json({
       success: true,
       created,
-      updated,
+      updated: 0,
+      duplicates,
       failed: errors.length,
       errors,
-      message: `Processed ${created + updated} asset(s) (${created} created, ${updated} updated${errors.length ? `, ${errors.length} skipped` : ''}).`
+      message: `Created ${created} new asset(s)${duplicates ? `, ${duplicates} duplicate(s) skipped` : ''}${errors.length - duplicates > 0 ? `, ${errors.length - duplicates} invalid row(s) skipped` : ''}.`
     });
   } catch (err) {
     console.error('[Asset Bulk Upload Error]:', err);
@@ -1398,23 +1436,42 @@ router.post('/asset-types/bulk-upload', cfoOrAdmin, async (req, res) => {
 
 router.post('/asset-types', cfoOrAdmin, async (req, res) => {
   try {
-    const assetName = (req.body.asset_name || req.body.name || '').trim();
-    const groupId   = req.body.asset_group || req.body.group_id;
-    const status    = req.body.status || 'Active';
-    const sapClass  = req.body.sap_asset_class ? String(req.body.sap_asset_class).trim() : null;
-    const blockKey  = req.body.block_key ? String(req.body.block_key).trim() : null;
-    const procInd   = req.body.procurement_indicator ? String(req.body.procurement_indicator).trim().toUpperCase() : null;
+    const rawName   = req.body.asset_name || req.body.name || '';
+    if (hasGibberish(rawName)) {
+      return res.status(400).json({ success: false, message: 'Asset Type Name contains invalid characters' });
+    }
+    const assetOwner = cleanAssetText(req.body.asset_owner || 'GCPL') || 'GCPL';
+    const assetName  = cleanAssetText(rawName);
+    const groupId    = req.body.asset_group || req.body.group_id;
+    const status     = req.body.status || 'Active';
+    const sapClass   = String(req.body.sap_asset_class ?? '').trim();
+    const blockKey   = String(req.body.block_key ?? '').trim();
+    const procInd    = String(req.body.procurement_indicator ?? '').trim().toUpperCase();
 
     if (!assetName || !groupId) {
       return res.status(400).json({ success: false, message: 'Asset Group and Asset Type Name are required' });
     }
-    if (blockKey && !/^\d+$/.test(blockKey)) {
-      return res.status(400).json({ success: false, message: 'Block Key must be numerical (e.g. 05, 07, 03)' });
+    if (!sapClass || !/^\d+$/.test(sapClass)) {
+      return res.status(400).json({ success: false, message: 'SAP Asset Class is required and must be numerical (e.g. 4500, 8000)' });
+    }
+    if (!blockKey || !/^\d+$/.test(blockKey)) {
+      return res.status(400).json({ success: false, message: 'Block Key is required and must be numerical (e.g. 05, 07, 03)' });
+    }
+    if (!procInd || !['Y', 'N'].includes(procInd)) {
+      return res.status(400).json({ success: false, message: 'Procurement Indicator is required (Y or N)' });
+    }
+
+    const [dup] = await db.query(
+      'SELECT id, asset_name FROM capex_master_asset_type WHERE LOWER(TRIM(asset_name)) = LOWER(?) LIMIT 1',
+      [assetName]
+    );
+    if (dup.length > 0) {
+      return res.status(409).json({ success: false, message: `Duplicate Asset Type: "${assetName}" already exists.` });
     }
 
     const [result] = await db.query(
-      "INSERT INTO capex_master_asset_type (asset_name, asset_group, sap_asset_class, block_key, procurement_indicator, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
-      [assetName, groupId, sapClass, blockKey, procInd, status, req.user?.id || null]
+      "INSERT INTO capex_master_asset_type (asset_owner, asset_name, asset_group, sap_asset_class, block_key, procurement_indicator, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
+      [assetOwner, assetName, groupId, Number(sapClass), blockKey, procInd, status, req.user?.id || null]
     );
     res.status(201).json({ success: true, id: result.insertId, message: 'Asset type created' });
   } catch (err) {
@@ -1426,23 +1483,43 @@ router.post('/asset-types', cfoOrAdmin, async (req, res) => {
 // PUT /api/superadmin/asset-types/:id
 router.put('/asset-types/:id', cfoOrAdmin, async (req, res) => {
   try {
-    const assetName = (req.body.asset_name || req.body.name || '').trim();
-    const groupId   = req.body.asset_group || req.body.group_id;
-    const status    = req.body.status || 'Active';
-    const sapClass  = req.body.sap_asset_class !== undefined ? (String(req.body.sap_asset_class || '').trim() || null) : undefined;
-    const blockKey  = req.body.block_key !== undefined ? (String(req.body.block_key || '').trim() || null) : undefined;
-    const procInd   = req.body.procurement_indicator !== undefined ? (String(req.body.procurement_indicator || '').trim().toUpperCase() || null) : undefined;
+    const rawName = req.body.asset_name || req.body.name || '';
+    if (hasGibberish(rawName)) {
+      return res.status(400).json({ success: false, message: 'Asset Type Name contains invalid characters' });
+    }
+    const assetOwner = req.body.asset_owner !== undefined ? (cleanAssetText(req.body.asset_owner) || 'GCPL') : undefined;
+    const assetName  = cleanAssetText(rawName);
+    const groupId    = req.body.asset_group || req.body.group_id;
+    const status     = req.body.status || 'Active';
+    const sapClass   = req.body.sap_asset_class !== undefined ? String(req.body.sap_asset_class ?? '').trim() : undefined;
+    const blockKey   = req.body.block_key !== undefined ? String(req.body.block_key ?? '').trim() : undefined;
+    const procInd    = req.body.procurement_indicator !== undefined ? String(req.body.procurement_indicator ?? '').trim().toUpperCase() : undefined;
 
     if (!assetName || !groupId) {
       return res.status(400).json({ success: false, message: 'Asset Group and Asset Type Name are required' });
     }
-    if (blockKey && !/^\d+$/.test(blockKey)) {
+    if (sapClass !== undefined && (!sapClass || !/^\d+$/.test(sapClass))) {
+      return res.status(400).json({ success: false, message: 'SAP Asset Class must be numerical (e.g. 4500, 8000)' });
+    }
+    if (blockKey !== undefined && (!blockKey || !/^\d+$/.test(blockKey))) {
       return res.status(400).json({ success: false, message: 'Block Key must be numerical (e.g. 05, 07, 03)' });
+    }
+    if (procInd !== undefined && (!procInd || !['Y', 'N'].includes(procInd))) {
+      return res.status(400).json({ success: false, message: 'Procurement Indicator must be Y or N' });
+    }
+
+    const [dup] = await db.query(
+      'SELECT id FROM capex_master_asset_type WHERE LOWER(TRIM(asset_name)) = LOWER(?) AND id != ? LIMIT 1',
+      [assetName, req.params.id]
+    );
+    if (dup.length > 0) {
+      return res.status(409).json({ success: false, message: `Duplicate Asset Type: "${assetName}" already exists.` });
     }
 
     const updates = ['asset_name=?', 'asset_group=?', 'status=?'];
     const params = [assetName, groupId, status];
-    if (sapClass !== undefined) { updates.push('sap_asset_class=?'); params.push(sapClass); }
+    if (assetOwner !== undefined) { updates.push('asset_owner=?'); params.push(assetOwner); }
+    if (sapClass !== undefined) { updates.push('sap_asset_class=?'); params.push(Number(sapClass)); }
     if (blockKey !== undefined) { updates.push('block_key=?'); params.push(blockKey); }
     if (procInd !== undefined) { updates.push('procurement_indicator=?'); params.push(procInd); }
     updates.push('updated_at=NOW()');
@@ -1505,9 +1582,16 @@ router.get('/asset-groups/:id', cfoOrAdmin, async (req, res) => {
 // POST /api/superadmin/asset-groups
 router.post('/asset-groups', cfoOrAdmin, async (req, res) => {
   try {
-    const name = (req.body.name || '').trim();
+    const name = cleanAssetText(req.body.name || '');
     const status = req.body.status || 'Active';
     if (!name) return res.status(400).json({ success: false, message: 'Asset Group Name is required' });
+    const [dup] = await db.query(
+      'SELECT id FROM capex_master_asset_group WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1',
+      [name]
+    );
+    if (dup.length > 0) {
+      return res.status(409).json({ success: false, message: `Duplicate Asset Group: "${name}" already exists.` });
+    }
     const [result] = await db.query(
       "INSERT INTO capex_master_asset_group (name, status, created_by, created_at, updated_at) VALUES (?, ?, ?, NOW(), NOW())",
       [name, status, req.user?.id || null]
@@ -1521,9 +1605,16 @@ router.post('/asset-groups', cfoOrAdmin, async (req, res) => {
 // PUT /api/superadmin/asset-groups/:id
 router.put('/asset-groups/:id', cfoOrAdmin, async (req, res) => {
   try {
-    const name = (req.body.name || '').trim();
+    const name = cleanAssetText(req.body.name || '');
     const status = req.body.status || 'Active';
     if (!name) return res.status(400).json({ success: false, message: 'Asset Group Name is required' });
+    const [dup] = await db.query(
+      'SELECT id FROM capex_master_asset_group WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ? LIMIT 1',
+      [name, req.params.id]
+    );
+    if (dup.length > 0) {
+      return res.status(409).json({ success: false, message: `Duplicate Asset Group: "${name}" already exists.` });
+    }
     await db.query(
       "UPDATE capex_master_asset_group SET name=?, status=?, updated_at=NOW() WHERE id=?",
       [name, status, req.params.id]
