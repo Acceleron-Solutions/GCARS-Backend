@@ -1250,8 +1250,8 @@ router.get('/asset-types', cfoOrAdmin, async (req, res) => {
     let where = 'WHERE 1=1';
     const params = [];
     if (search) {
-      where += ' AND (at.asset_name LIKE ? OR ag.name LIKE ?)';
-      params.push(`%${search}%`, `%${search}%`);
+      where += ' AND (at.asset_name LIKE ? OR ag.name LIKE ? OR at.block_key LIKE ? OR CAST(at.sap_asset_class AS CHAR) LIKE ?)';
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
     }
 
     const baseSql = `
@@ -1263,7 +1263,7 @@ router.get('/asset-types', cfoOrAdmin, async (req, res) => {
 
     let dataSql = `
       SELECT at.id, at.asset_name as name, at.asset_name, at.asset_group as group_id, at.asset_group,
-             ag.name as group_name, at.sap_asset_class, at.status
+             ag.name as group_name, at.sap_asset_class, at.block_key, at.procurement_indicator, at.status
       ${baseSql}
       ORDER BY ag.name, at.asset_name
     `;
@@ -1346,6 +1346,14 @@ router.post('/asset-types/bulk-upload', cfoOrAdmin, async (req, res) => {
         errors.push(`Row ${rowNum}: Unknown Asset Group "${row.asset_group || row.group || ''}" (use IT or Non IT)`);
         continue;
       }
+      if (blockKey && !/^\d+$/.test(blockKey)) {
+        errors.push(`Row ${rowNum}: Block Key "${blockKey}" must be numerical (e.g. 05, 07, 03)`);
+        continue;
+      }
+      if (procInd && !['Y', 'N'].includes(procInd)) {
+        errors.push(`Row ${rowNum}: Procurement Indicator "${procInd}" must be Y or N`);
+        continue;
+      }
 
       const [existing] = await db.query(
         'SELECT id FROM capex_master_asset_type WHERE asset_group = ? AND LOWER(TRIM(asset_name)) = LOWER(?) LIMIT 1',
@@ -1393,15 +1401,20 @@ router.post('/asset-types', cfoOrAdmin, async (req, res) => {
     const assetName = (req.body.asset_name || req.body.name || '').trim();
     const groupId   = req.body.asset_group || req.body.group_id;
     const status    = req.body.status || 'Active';
-    const sapClass  = req.body.sap_asset_class || null;
+    const sapClass  = req.body.sap_asset_class ? String(req.body.sap_asset_class).trim() : null;
+    const blockKey  = req.body.block_key ? String(req.body.block_key).trim() : null;
+    const procInd   = req.body.procurement_indicator ? String(req.body.procurement_indicator).trim().toUpperCase() : null;
 
     if (!assetName || !groupId) {
       return res.status(400).json({ success: false, message: 'Asset Group and Asset Type Name are required' });
     }
+    if (blockKey && !/^\d+$/.test(blockKey)) {
+      return res.status(400).json({ success: false, message: 'Block Key must be numerical (e.g. 05, 07, 03)' });
+    }
 
     const [result] = await db.query(
-      "INSERT INTO capex_master_asset_type (asset_name, asset_group, sap_asset_class, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NOW(), NOW())",
-      [assetName, groupId, sapClass, status, req.user?.id || null]
+      "INSERT INTO capex_master_asset_type (asset_name, asset_group, sap_asset_class, block_key, procurement_indicator, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
+      [assetName, groupId, sapClass, blockKey, procInd, status, req.user?.id || null]
     );
     res.status(201).json({ success: true, id: result.insertId, message: 'Asset type created' });
   } catch (err) {
@@ -1416,23 +1429,26 @@ router.put('/asset-types/:id', cfoOrAdmin, async (req, res) => {
     const assetName = (req.body.asset_name || req.body.name || '').trim();
     const groupId   = req.body.asset_group || req.body.group_id;
     const status    = req.body.status || 'Active';
-    const sapClass  = req.body.sap_asset_class !== undefined ? (req.body.sap_asset_class || null) : undefined;
+    const sapClass  = req.body.sap_asset_class !== undefined ? (String(req.body.sap_asset_class || '').trim() || null) : undefined;
+    const blockKey  = req.body.block_key !== undefined ? (String(req.body.block_key || '').trim() || null) : undefined;
+    const procInd   = req.body.procurement_indicator !== undefined ? (String(req.body.procurement_indicator || '').trim().toUpperCase() || null) : undefined;
 
     if (!assetName || !groupId) {
       return res.status(400).json({ success: false, message: 'Asset Group and Asset Type Name are required' });
     }
-
-    if (sapClass !== undefined) {
-      await db.query(
-        "UPDATE capex_master_asset_type SET asset_name=?, asset_group=?, sap_asset_class=?, status=?, updated_at=NOW() WHERE id=?",
-        [assetName, groupId, sapClass, status, req.params.id]
-      );
-    } else {
-      await db.query(
-        "UPDATE capex_master_asset_type SET asset_name=?, asset_group=?, status=?, updated_at=NOW() WHERE id=?",
-        [assetName, groupId, status, req.params.id]
-      );
+    if (blockKey && !/^\d+$/.test(blockKey)) {
+      return res.status(400).json({ success: false, message: 'Block Key must be numerical (e.g. 05, 07, 03)' });
     }
+
+    const updates = ['asset_name=?', 'asset_group=?', 'status=?'];
+    const params = [assetName, groupId, status];
+    if (sapClass !== undefined) { updates.push('sap_asset_class=?'); params.push(sapClass); }
+    if (blockKey !== undefined) { updates.push('block_key=?'); params.push(blockKey); }
+    if (procInd !== undefined) { updates.push('procurement_indicator=?'); params.push(procInd); }
+    updates.push('updated_at=NOW()');
+    params.push(req.params.id);
+
+    await db.query(`UPDATE capex_master_asset_type SET ${updates.join(', ')} WHERE id=?`, params);
     res.json({ success: true, message: 'Asset type updated' });
   } catch (err) {
     console.error('Update asset type error:', err);
