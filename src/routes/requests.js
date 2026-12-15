@@ -9,7 +9,7 @@ const multer = require('multer');
 const router = express.Router();
 
 router.use(authMiddleware);
-
+  
 async function checkQuarterlyBudget(allocation_id, requestedAmount) {
   const [allocRows] = await db.query(
     `SELECT ca.*, at2.asset_group, at2.asset_name
@@ -280,8 +280,8 @@ async function determineSpecificApprover(requestId, roleKey) {
 
   if (request.is_loc_request === 'Y' && request.loc_location) {
     const [locLookup] = await db.query(
-      'SELECT id FROM capex_master_location WHERE BINARY loc_code = BINARY ? OR id = ? LIMIT 1',
-      [String(request.loc_location), Number(request.loc_location) || 0]
+      'SELECT id FROM capex_master_location WHERE BINARY loc_code = BINARY ? OR id = ? ORDER BY (BINARY loc_code = BINARY ?) DESC LIMIT 1',
+      [String(request.loc_location), Number(request.loc_location) || 0, String(request.loc_location)]
     );
     if (locLookup.length > 0) request.location_id = locLookup[0].id;
   }
@@ -662,8 +662,8 @@ router.get('/:id', async (req, res) => {
 
     if (request.is_loc_request === 'Y' && request.loc_location) {
       const [locLookup] = await db.query(
-        'SELECT id, location FROM capex_master_location WHERE BINARY loc_code = BINARY ? OR id = ? LIMIT 1',
-        [String(request.loc_location), Number(request.loc_location) || 0]
+        'SELECT id, location FROM capex_master_location WHERE BINARY loc_code = BINARY ? OR id = ? ORDER BY (BINARY loc_code = BINARY ?) DESC LIMIT 1',
+        [String(request.loc_location), Number(request.loc_location) || 0, String(request.loc_location)]
       );
       if (locLookup.length > 0) {
         request.loc_location_id = locLookup[0].id;
@@ -1007,10 +1007,9 @@ router.post('/', upload.array('attachments', 10), async (req, res) => {
     let resolvedLocId = loc_id ? Number(loc_id) : null;
 
     if (isLocReq && (resolvedLocId || resolvedLocCode)) {
-      const [locRows] = await db.query(
-        'SELECT id, loc_code, plant, location FROM capex_master_location WHERE id = ? OR loc_code = ? LIMIT 1',
-        [resolvedLocId || 0, resolvedLocCode || '']
-      );
+      const [locRows] = resolvedLocId
+        ? await db.query('SELECT id, loc_code, plant, location FROM capex_master_location WHERE id = ? LIMIT 1', [resolvedLocId])
+        : await db.query('SELECT id, loc_code, plant, location FROM capex_master_location WHERE BINARY loc_code = BINARY ? LIMIT 1', [String(resolvedLocCode)]);
       if (locRows.length > 0) {
         resolvedLocId = locRows[0].id;
         resolvedLocCode = locRows[0].loc_code || String(locRows[0].id);
