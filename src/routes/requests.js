@@ -1028,13 +1028,13 @@ router.post('/', upload.array('attachments', 10), async (req, res) => {
         const [allocRows] = await db.query(
           `SELECT ca.id FROM capex_allocation ca 
            JOIN capex_budget_entity be ON be.id = ca.budget_entity 
-           WHERE (be.sbu_id = ? OR be.sbu_id IS NULL) 
-             AND (be.b_fun_id = ? OR be.b_fun_id IS NULL) 
-             AND (be.loc_id = ? OR be.loc_id IS NULL)
+           WHERE (be.sbu_id IS NULL OR be.sbu_id = '' OR be.sbu_id = '0' OR FIND_IN_SET(?, REPLACE(be.sbu_id, ' ', '')) > 0) 
+             AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0) 
+             AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)
              AND (? IS NULL OR ca.budget_type = ?)
              AND ca.status = 'Active'
            ORDER BY (ca.asset_type = ?) DESC, (be.sbu_id IS NOT NULL) DESC, (be.b_fun_id IS NOT NULL) DESC, (be.loc_id IS NOT NULL) DESC LIMIT 1`,
-          [effSbuId || null, effBfunId || null, effLocId || null, budget_type || null, budget_type || null, asset_type]
+          [String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), budget_type || null, budget_type || null, asset_type]
         );
         if (allocRows.length > 0) {
           final_budget_allocation_id = allocRows[0].id;

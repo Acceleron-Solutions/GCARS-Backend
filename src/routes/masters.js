@@ -124,7 +124,7 @@ router.get('/budget-types', async (req, res) => {
 router.get('/locations', async (req, res) => {
   try {
     const [rows] = await db.query(
-      "SELECT * FROM capex_master_location WHERE status = 'Active' ORDER BY location"
+      "SELECT * FROM capex_master_location WHERE status IS NULL OR LOWER(status) = 'active' ORDER BY location"
     );
     res.json({ success: true, data: rows });
   } catch (err) {
@@ -286,10 +286,20 @@ router.get('/allocations', async (req, res) => {
     if (budget_type)   { q += ' AND ca.budget_type = ?';   params.push(budget_type); }
 
     if (loc_sbu || loc_bfn || loc_id) {
-      // Location Request flow: scope to the selected SBU / Broad Function / Location
-      if (loc_sbu) { q += ' AND (be.sbu_id = ? OR be.sbu_id IS NULL)'; params.push(loc_sbu); }
-      if (loc_bfn) { q += ' AND (be.b_fun_id = ? OR be.b_fun_id IS NULL)'; params.push(loc_bfn); }
-      if (loc_id)  { q += ' AND (be.loc_id = ? OR be.loc_id IS NULL)'; params.push(loc_id); }
+      // Location Request flow: allow requesting for ANY selected SBU / Broad Function / Location
+      // Supports single IDs, comma-separated IDs, and NULL / '' / '0' global wildcards
+      if (loc_sbu) {
+        q += " AND (be.sbu_id IS NULL OR be.sbu_id = '' OR be.sbu_id = '0' OR FIND_IN_SET(?, REPLACE(be.sbu_id, ' ', '')) > 0)";
+        params.push(String(loc_sbu));
+      }
+      if (loc_bfn) {
+        q += " AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0)";
+        params.push(String(loc_bfn));
+      }
+      if (loc_id) {
+        q += " AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)";
+        params.push(String(loc_id));
+      }
     } else if (isAdmin && (target_sbu || target_location)) {
       // Admin bulk-request: resolve SBU and Location names to IDs for accurate filtering
       const [sbuRows] = await db.query('SELECT id FROM capex_master_sbu_master WHERE sbu_name = ? LIMIT 1', [target_sbu]);
