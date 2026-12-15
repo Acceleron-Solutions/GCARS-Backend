@@ -1255,8 +1255,12 @@ const cleanAssetText = (val) => {
 };
 
 const hasGibberish = (val) => {
-  const s = String(val || '');
-  return /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uFFFD]/.test(s);
+  const s = String(val || '').trim();
+  if (!s) return false;
+  // Reject control chars, replacement char, HTML/SSTI/path-traversal injection tokens (< > { } $ \ `)
+  if (/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uFFFD<>{}$\\`]/.test(s)) return true;
+  if (/WEB-INF|etc\/passwd|\.\.\//i.test(s)) return true;
+  return false;
 };
 
 // GET /api/superadmin/asset-types - list all asset types with details (supports optional search & pagination)
@@ -1585,6 +1589,7 @@ router.post('/asset-groups', cfoOrAdmin, async (req, res) => {
     const name = cleanAssetText(req.body.name || '');
     const status = req.body.status || 'Active';
     if (!name) return res.status(400).json({ success: false, message: 'Asset Group Name is required' });
+    if (hasGibberish(name)) return res.status(400).json({ success: false, message: 'Asset Group Name contains invalid characters' });
     const [dup] = await db.query(
       'SELECT id FROM capex_master_asset_group WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1',
       [name]
@@ -1608,6 +1613,7 @@ router.put('/asset-groups/:id', cfoOrAdmin, async (req, res) => {
     const name = cleanAssetText(req.body.name || '');
     const status = req.body.status || 'Active';
     if (!name) return res.status(400).json({ success: false, message: 'Asset Group Name is required' });
+    if (hasGibberish(name)) return res.status(400).json({ success: false, message: 'Asset Group Name contains invalid characters' });
     const [dup] = await db.query(
       'SELECT id FROM capex_master_asset_group WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ? LIMIT 1',
       [name, req.params.id]
