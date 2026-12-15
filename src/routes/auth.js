@@ -57,10 +57,15 @@ router.post('/login', loginLimiter, async (req, res) => {
 
     // Look up the user by email or username; must be Active
     const [rows] = await db.query(
-      `SELECT u.*, me.name 
+      `SELECT u.*, me.name, me.grade, me.desg, me.sbu, me.b_func, me.location,
+              me.compcode, me.territory, me.rpt_code, me.rpt_to,
+              COALESCE(sup.name, me.rpt_to) as supervisor_name
        FROM users u 
        LEFT JOIN capex_master_employee me ON u.emp_no = me.emp_no 
-       WHERE (u.email = ? OR u.username = ?) AND u.status = "Active" LIMIT 1`,
+       LEFT JOIN (SELECT emp_no, MAX(name) as name FROM capex_master_employee GROUP BY emp_no) sup ON sup.emp_no = me.rpt_code
+       WHERE (u.email = ? OR u.username = ?) AND u.status = "Active"
+       ORDER BY me.id DESC
+       LIMIT 1`,
       [email, email]
     );
 
@@ -165,12 +170,21 @@ router.post('/login', loginLimiter, async (req, res) => {
       success: true,
       token,
       user: {
-        id:        user.id,
-        username:  user.username,
-        name:      user.name,
-        email:     user.email,
-        emp_no:    user.emp_no,
-        user_type: user.user_type,
+        id:              user.id,
+        username:        user.username,
+        name:            user.name,
+        email:           user.email,
+        emp_no:          user.emp_no,
+        user_type:       user.user_type,
+        compcode:        user.compcode,
+        desg:            user.desg,
+        grade:           user.grade,
+        territory:       user.territory,
+        sbu:             user.sbu,
+        b_func:          user.b_func,
+        location:        user.location,
+        rpt_code:        user.rpt_code,
+        supervisor_name: user.supervisor_name,
         roles,
         permissions,
         is_location_user,
@@ -254,8 +268,8 @@ router.get('/me', require('../middleware/auth').authMiddleware, async (req, res)
     const [rows] = await db.query(
       `SELECT u.id, u.username, u.email, u.emp_no, u.user_type, u.status,
               me.name, me.grade, me.desg, me.sbu, me.b_func, me.location,
-              me.compcode, me.territory, me.rpt_code,
-              sup.name as supervisor_name
+              me.compcode, me.territory, me.rpt_code, me.rpt_to,
+              COALESCE(sup.name, me.rpt_to) as supervisor_name
        FROM users u
        LEFT JOIN capex_master_employee me ON me.emp_no = u.emp_no
        LEFT JOIN (SELECT emp_no, MAX(name) as name FROM capex_master_employee GROUP BY emp_no) sup ON sup.emp_no = me.rpt_code
