@@ -269,6 +269,13 @@ router.get('/allocations', async (req, res) => {
     const isAdmin = ADMIN_ROLES.includes(req.user.user_type) ||
                     req.user.roles?.some(r => ADMIN_ROLES.includes(r));
 
+    // Requests must strictly use budgets of the current active year
+    let activeYear = new Date().getFullYear();
+    try {
+      const [ys] = await db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'active_calendar_year' LIMIT 1");
+      if (ys.length && Number(ys[0].setting_value)) activeYear = Number(ys[0].setting_value);
+    } catch {}
+
     let q = `SELECT ca.*, be.entity_name, ag.name as asset_group_name,
                     at2.asset_name, bt.budget_type as budget_type_name
              FROM capex_allocation ca
@@ -276,13 +283,12 @@ router.get('/allocations', async (req, res) => {
              LEFT JOIN capex_master_asset_type at2 ON at2.id = ca.asset_type
              LEFT JOIN capex_master_asset_group ag  ON ag.id  = ca.asset_group
              LEFT JOIN capex_budget_type bt         ON bt.id  = ca.budget_type
-             WHERE ca.status = 'Active'`;
-    const params = [];
+             WHERE ca.status = 'Active' AND ca.year = ?`;
+    const params = [activeYear];
 
     // Optional hard filters
     if (budget_entity) { q += ' AND ca.budget_entity = ?'; params.push(budget_entity); }
     if (asset_type)    { q += ' AND (ca.asset_type = ? OR ca.asset_type IS NULL)'; params.push(asset_type); }
-    if (year)          { q += ' AND ca.year = ?';          params.push(year); }
     if (budget_type)   { q += ' AND ca.budget_type = ?';   params.push(budget_type); }
 
     if (loc_sbu || loc_bfn || loc_id) {

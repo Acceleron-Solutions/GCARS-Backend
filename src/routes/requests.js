@@ -1023,21 +1023,46 @@ router.post('/', upload.array('attachments', 10), async (req, res) => {
     const effBfunId = isLocReq && lcc_bfn ? Number(lcc_bfn) : empRows[0]?.b_func_id;
     const effLocId = isLocReq && resolvedLocId ? resolvedLocId : empRows[0]?.location_id;
 
+    // Resolve current active year (requests may ONLY use budgets from this year)
+    let activeYear = new Date().getFullYear();
+    try {
+      const [ys] = await db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'active_calendar_year' LIMIT 1");
+      if (ys.length && Number(ys[0].setting_value)) activeYear = Number(ys[0].setting_value);
+    } catch {}
+
     if (effSbuId || effBfunId || effLocId) {
       if (!final_budget_allocation_id && Number(budget_type) !== 2) {
         const [allocRows] = await db.query(
           `SELECT ca.id FROM capex_allocation ca 
            JOIN capex_budget_entity be ON be.id = ca.budget_entity 
-           WHERE (be.sbu_id IS NULL OR be.sbu_id = '' OR be.sbu_id = '0' OR FIND_IN_SET(?, REPLACE(be.sbu_id, ' ', '')) > 0) 
+           WHERE ca.year = ?
+             AND (be.sbu_id IS NULL OR be.sbu_id = '' OR be.sbu_id = '0' OR FIND_IN_SET(?, REPLACE(be.sbu_id, ' ', '')) > 0) 
              AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0) 
              AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)
              AND (? IS NULL OR ca.budget_type = ?)
              AND ca.status = 'Active'
            ORDER BY (ca.asset_type = ?) DESC, (be.sbu_id IS NOT NULL) DESC, (be.b_fun_id IS NOT NULL) DESC, (be.loc_id IS NOT NULL) DESC LIMIT 1`,
-          [String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), budget_type || null, budget_type || null, asset_type]
+          [activeYear, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), budget_type || null, budget_type || null, asset_type]
         );
         if (allocRows.length > 0) {
           final_budget_allocation_id = allocRows[0].id;
+        }
+      }
+
+      // Strictly enforce that any explicitly selected budget allocation belongs to the current active year
+      if (final_budget_allocation_id) {
+        const [yrRows] = await db.query(
+          'SELECT id, year FROM capex_allocation WHERE id = ? AND status = \'Active\' LIMIT 1',
+          [final_budget_allocation_id]
+        );
+        if (!yrRows.length) {
+          return res.status(400).json({ success: false, message: 'Selected budget allocation was not found or is inactive.' });
+        }
+        if (Number(yrRows[0].year) !== activeYear) {
+          return res.status(400).json({
+            success: false,
+            message: `Requests can only use budgets for the current year (${activeYear}). Selected budget belongs to ${yrRows[0].year}.`
+          });
         }
       }
 
