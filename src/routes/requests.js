@@ -935,13 +935,17 @@ router.get('/:id', async (req, res) => {
          LEFT JOIN capex_master_asset_type at2 ON at2.id = ca.asset_type
          WHERE ca.status = 'Active'
            AND ca.year = ?
-           AND (be.sbu_id = ? OR be.sbu_id IS NULL)
-           AND (be.b_fun_id = ? OR be.b_fun_id IS NULL)
-           AND (be.loc_id = ? OR be.loc_id IS NULL)
+           AND (be.sbu_id IS NULL OR be.sbu_id = '' OR be.sbu_id = '0' OR FIND_IN_SET(?, REPLACE(be.sbu_id, ' ', '')) > 0)
+           AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0)
+           AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)
            AND (ca.asset_type = ? OR ca.asset_type IS NULL)
-         ORDER BY (ca.asset_type = ?) DESC, (be.sbu_id IS NOT NULL) DESC, (be.b_fun_id IS NOT NULL) DESC, (be.loc_id IS NOT NULL) DESC, ca.id DESC
+         ORDER BY (ca.asset_type = ?) DESC,
+                  (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
+                  (be.b_fun_id IS NOT NULL AND be.b_fun_id != '' AND be.b_fun_id != '0') DESC,
+                  (be.sbu_id IS NOT NULL AND be.sbu_id != '' AND be.sbu_id != '0') DESC,
+                  ca.id DESC
          LIMIT 1`,
-        [reqYear, effSbuId || null, effBfunId || null, effLocId || null, request.asset_type || null, request.asset_type || 0]
+        [reqYear, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), request.asset_type || null, request.asset_type || 0]
       );
       if (fallbackAllocs.length > 0) {
         const fa = fallbackAllocs[0];

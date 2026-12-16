@@ -277,7 +277,8 @@ router.get('/allocations', async (req, res) => {
     } catch {}
 
     let q = `SELECT ca.*, be.entity_name, ag.name as asset_group_name,
-                    at2.asset_name, bt.budget_type as budget_type_name
+                    at2.asset_name, bt.budget_type as budget_type_name,
+                    (COALESCE(ca.budgeted_amount, 0) - COALESCE(ca.committed_amount, 0) - COALESCE(ca.budget_amount_consumed, 0)) as available_amount
              FROM capex_allocation ca
              LEFT JOIN capex_budget_entity be      ON be.id  = ca.budget_entity
              LEFT JOIN capex_master_asset_type at2 ON at2.id = ca.asset_type
@@ -320,20 +321,29 @@ router.get('/allocations', async (req, res) => {
     } else {
       // Standard requester flow: scope to the user's own SBU / BFunction / Location
       const [empRows] = await db.query(
-        'SELECT sbu_id, b_func_id, location_id FROM capex_master_employee WHERE emp_no = ? LIMIT 1',
+        'SELECT sbu_id, b_func_id, location_id FROM capex_master_employee WHERE emp_no = ? ORDER BY id DESC LIMIT 1',
         [req.user.emp_no]
       );
       if (empRows.length > 0) {
         const { sbu_id, b_func_id, location_id } = empRows[0];
-        // NULL entity dimension = global allocation — always visible
-        q += ` AND (be.sbu_id = ? OR be.sbu_id IS NULL)
-               AND (be.b_fun_id = ? OR be.b_fun_id IS NULL)
-               AND (be.loc_id = ? OR be.loc_id IS NULL)`;
-        params.push(sbu_id, b_func_id, location_id);
+        // NULL / '' / '0' entity dimension = global allocation — always visible
+        q += ` AND (be.sbu_id IS NULL OR be.sbu_id = '' OR be.sbu_id = '0' OR FIND_IN_SET(?, REPLACE(be.sbu_id, ' ', '')) > 0)
+               AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0)
+               AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)`;
+        params.push(String(sbu_id || ''), String(b_func_id || ''), String(location_id || ''));
       }
     }
 
-    q += ' ORDER BY ca.created_at DESC';
+    if (asset_type) {
+      q += ` ORDER BY (ca.asset_type = ?) DESC,
+                      (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
+                      (be.b_fun_id IS NOT NULL AND be.b_fun_id != '' AND be.b_fun_id != '0') DESC,
+                      (be.sbu_id IS NOT NULL AND be.sbu_id != '' AND be.sbu_id != '0') DESC,
+                      ca.id DESC`;
+      params.push(asset_type);
+    } else {
+      q += ' ORDER BY ca.id DESC';
+    }
     const [rows] = await db.query(q, params);
     res.json({ success: true, data: rows });
   } catch (err) {
@@ -382,11 +392,11 @@ router.get('/check-budget', async (req, res) => {
     const allocation = allocRows[0];
     const { budgeted_amount, committed_amount, budget_amount_consumed } = allocation;
 
-    // Step 1: Base available balance
-    let available = Number(budgeted_amount) - Number(committed_amount) - Number(budget_amount_consumed);
+    // Step 1: Base available balance (NULL-safe)
+    let available = Number(budgeted_amount || 0) - Number(committed_amount || 0) - Number(budget_amount_consumed || 0);
 
     // Step 2: Determine asset category and current quarter
-    const currentYear = new Date().getFullYear();
+    const currentYear = Number(allocation.year) || new Date().getFullYear();
     const qMonth      = new Date().getMonth();   // 0–11
     const currentQ    = `Q${Math.floor(qMonth / 3) + 1}`; // Q1–Q4
 
@@ -411,37 +421,39 @@ router.get('/check-budget', async (req, res) => {
         'SELECT SUM(amount) as total_q FROM capex_quarterly_budget WHERE year = ? AND category = ? AND quarter <= ?',
         [currentYear, category, currentQ]
       );
-      const cumulativeGlobalAmount = sumQbRows[0]?.total_q || 0;
+      const cumulativeGlobalAmount = Number(sumQbRows[0]?.total_q || 0);
 
-      if (category === 'IT') {
-        // For IT: compare against total consumed across all IT allocations this year
-        const [itConsRows] = await db.query(
-          `SELECT SUM(ca.committed_amount + ca.budget_amount_consumed) as total_consumed
-           FROM capex_allocation ca
-           JOIN capex_master_asset_type at2 ON at2.id = ca.asset_type
-           WHERE ca.year = ? AND ca.status = 'Active' AND (${assetCondition})`,
-          [currentYear]
-        );
-        const totalITConsumed = itConsRows[0]?.total_consumed || 0;
-        const qAvailable      = cumulativeGlobalAmount - totalITConsumed;
+      if (cumulativeGlobalAmount > 0) {
+        if (category === 'IT') {
+          // For IT: compare against total consumed across all IT allocations this year
+          const [itConsRows] = await db.query(
+            `SELECT SUM(COALESCE(ca.committed_amount, 0) + COALESCE(ca.budget_amount_consumed, 0)) as total_consumed
+             FROM capex_allocation ca
+             JOIN capex_master_asset_type at2 ON at2.id = ca.asset_type
+             WHERE ca.year = ? AND ca.status = 'Active' AND (${assetCondition})`,
+            [currentYear]
+          );
+          const totalITConsumed = Number(itConsRows[0]?.total_consumed || 0);
+          const qAvailable      = cumulativeGlobalAmount - totalITConsumed;
 
-        if (qAvailable < available) available = qAvailable;
-      } else {
-        // For Tools: each allocation gets a proportional share of the quarterly budget
-        const [totalRows] = await db.query(
-          `SELECT SUM(ca.budgeted_amount) as total_allocated
-           FROM capex_allocation ca
-           JOIN capex_master_asset_type at2 ON at2.id = ca.asset_type
-           WHERE ca.year = ? AND ca.status = 'Active' AND (${assetCondition})`,
-          [currentYear]
-        );
-        const totalAllocated = totalRows[0]?.total_allocated || 0;
-
-        if (totalAllocated > 0) {
-          const ratio          = Number(budgeted_amount) / Number(totalAllocated);
-          const cumulativeLimit = ratio * cumulativeGlobalAmount;
-          const qAvailable     = cumulativeLimit - Number(committed_amount) - Number(budget_amount_consumed);
           if (qAvailable < available) available = qAvailable;
+        } else {
+          // For Tools: each allocation gets a proportional share of the quarterly budget
+          const [totalRows] = await db.query(
+            `SELECT SUM(COALESCE(ca.budgeted_amount, 0)) as total_allocated
+             FROM capex_allocation ca
+             JOIN capex_master_asset_type at2 ON at2.id = ca.asset_type
+             WHERE ca.year = ? AND ca.status = 'Active' AND (${assetCondition})`,
+            [currentYear]
+          );
+          const totalAllocated = Number(totalRows[0]?.total_allocated || 0);
+
+          if (totalAllocated > 0) {
+            const ratio           = Number(budgeted_amount || 0) / totalAllocated;
+            const cumulativeLimit = ratio * cumulativeGlobalAmount;
+            const qAvailable      = cumulativeLimit - Number(committed_amount || 0) - Number(budget_amount_consumed || 0);
+            if (qAvailable < available) available = qAvailable;
+          }
         }
       }
     }
