@@ -517,7 +517,18 @@ async function determineSpecificApprover(requestId, roleKey) {
     return aRows[0]?.emp_no || null;
   }
   if (roleKey === 'finance') {
-    const [fRows] = await db.query("SELECT emp_no FROM users WHERE user_type = 'finance' AND status = 'Active' LIMIT 1");
+    // Finance Head is strictly finance_admin (role or user_type)
+    const [fRows] = await db.query(
+      `SELECT u.emp_no
+       FROM users u
+       LEFT JOIN role_user ru ON ru.user_id = u.id
+       LEFT JOIN roles r ON r.id = ru.role_id
+       WHERE u.status = 'Active'
+         AND u.emp_no IS NOT NULL AND u.emp_no != ''
+         AND (LOWER(u.user_type) = 'finance_admin' OR LOWER(r.name) = 'finance_admin')
+       ORDER BY (LOWER(r.name) = 'finance_admin') DESC, u.id ASC
+       LIMIT 1`
+    );
     return fRows[0]?.emp_no || null;
   }
 
@@ -541,6 +552,9 @@ router.get('/', async (req, res) => {
       .map(r => String(r).toLowerCase());
     if (userRolesLower.includes('it_head') && !userRolesLower.includes('it_admin')) {
       userRolesLower.push('it_admin');
+    }
+    if (userRolesLower.includes('finance_admin') && !userRolesLower.includes('finance')) {
+      userRolesLower.push('finance');
     }
 
     if (view === 'my_requests') {
@@ -748,6 +762,7 @@ router.get('/:id', async (req, res) => {
     const isOwner = String(request.emp_no) === String(req.user.emp_no);
     const userRolesLower = [req.user.user_type, ...(req.user.roles || [])].filter(Boolean).map(r => String(r).toLowerCase());
     if (userRolesLower.includes('it_head') && !userRolesLower.includes('it_admin')) userRolesLower.push('it_admin');
+    if (userRolesLower.includes('finance_admin') && !userRolesLower.includes('finance')) userRolesLower.push('finance');
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
     const isApprover = (hasAssignedApprover && String(request.active_approver_emp_no) === String(req.user.emp_no))
       || (!hasAssignedApprover && userRolesLower.includes(String(request.active_approver || '').toLowerCase()));
@@ -1324,6 +1339,7 @@ router.post('/:id/approve', async (req, res) => {
     const isAdmin = ['admin', 'superadmin', 'super_admin'].includes(req.user.user_type) || req.user.roles?.some(r => ['admin', 'superadmin', 'super_admin'].includes(r));
     const userRolesLower = [req.user.user_type, ...(req.user.roles || [])].filter(Boolean).map(r => String(r).toLowerCase());
     if (userRolesLower.includes('it_head') && !userRolesLower.includes('it_admin')) userRolesLower.push('it_admin');
+    if (userRolesLower.includes('finance_admin') && !userRolesLower.includes('finance')) userRolesLower.push('finance');
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
     const isDesignatedEmp = hasAssignedApprover && String(request.active_approver_emp_no) === String(req.user.emp_no);
     const isRoleMatch = userRolesLower.includes(String(request.active_approver || '').toLowerCase());
@@ -1554,8 +1570,8 @@ router.patch('/:id', async (req, res) => {
     const request = rows[0];
 
     const isAdmin = ['admin', 'superadmin', 'super_admin'].includes(req.user.user_type) || req.user.roles?.some(r => ['admin', 'superadmin', 'super_admin'].includes(r));
-    const userRoles = [req.user.user_type, ...(req.user.roles || [])];
-    const isFinance = userRoles.includes('finance') || req.user.user_type === 'finance';
+    const userRoles = [req.user.user_type, ...(req.user.roles || [])].filter(Boolean).map(r => String(r).toLowerCase());
+    const isFinance = userRoles.includes('finance_admin');
     const isFinanceStep = request.active_approver === 'finance';
 
     if (!isAdmin && !(isFinance && isFinanceStep)) {
@@ -1665,6 +1681,7 @@ router.post('/:id/reject', async (req, res) => {
     const isAdmin = ['admin', 'superadmin', 'super_admin'].includes(req.user.user_type) || req.user.roles?.some(r => ['admin', 'superadmin', 'super_admin'].includes(r));
     const userRolesLower = [req.user.user_type, ...(req.user.roles || [])].filter(Boolean).map(r => String(r).toLowerCase());
     if (userRolesLower.includes('it_head') && !userRolesLower.includes('it_admin')) userRolesLower.push('it_admin');
+    if (userRolesLower.includes('finance_admin') && !userRolesLower.includes('finance')) userRolesLower.push('finance');
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
     const isDesignatedEmp = hasAssignedApprover && String(request.active_approver_emp_no) === String(req.user.emp_no);
     const isRoleMatch = userRolesLower.includes(String(request.active_approver || '').toLowerCase());

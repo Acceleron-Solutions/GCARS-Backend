@@ -130,8 +130,7 @@ router.post('/login', loginLimiter, async (req, res) => {
     const rolesLower = roles.map(r => String(r).toLowerCase());
     const userTypeLower = String(user.user_type || '').toLowerCase();
     let is_location_user = rolesLower.some(r => ['request_location', 'loc_user', 'location_user'].includes(r));
-    let is_finance_head = ['finance_head', 'finance', 'finance_admin'].includes(userTypeLower)
-      || rolesLower.some(r => ['finance_head', 'finance', 'finance_admin'].includes(r));
+    let is_finance_head = userTypeLower === 'finance_admin' || rolesLower.includes('finance_admin');
 
     if (user.emp_no) {
       const [bfhFlags] = await db.query(
@@ -140,7 +139,6 @@ router.post('/login', loginLimiter, async (req, res) => {
       );
       for (const b of bfhFlags) {
         const h = String(b.head || '').toLowerCase();
-        if (h.includes('finance head')) is_finance_head = true;
         if (h.includes('location')) is_location_user = true;
       }
     }
@@ -307,8 +305,7 @@ router.get('/me', require('../middleware/auth').authMiddleware, async (req, res)
     const rolesLower = roles.map(r => String(r).toLowerCase());
     const userTypeLower = String(user.user_type || '').toLowerCase();
     let is_location_user = rolesLower.some(r => ['request_location', 'loc_user', 'location_user'].includes(r));
-    let is_finance_head = ['finance_head', 'finance', 'finance_admin'].includes(userTypeLower)
-      || rolesLower.some(r => ['finance_head', 'finance', 'finance_admin'].includes(r));
+    let is_finance_head = userTypeLower === 'finance_admin' || rolesLower.includes('finance_admin');
 
     if (user.emp_no) {
       const [bfhFlags] = await db.query(
@@ -317,7 +314,6 @@ router.get('/me', require('../middleware/auth').authMiddleware, async (req, res)
       );
       for (const b of bfhFlags) {
         const h = String(b.head || '').toLowerCase();
-        if (h.includes('finance head')) is_finance_head = true;
         if (h.includes('location')) is_location_user = true;
       }
     }
