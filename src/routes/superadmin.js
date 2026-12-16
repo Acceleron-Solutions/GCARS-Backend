@@ -2169,32 +2169,35 @@ router.post('/workflow-seed-defaults', async (req, res) => {
 
     const defaults = [
       // ── CAPEX FLOW ──────────────────────────────────────────────────────────
-      // Requester → Supervisor → IT Admin → Budget Owner → Accountant → CFO → CMD → Finance
+      // Requester → Supervisor → IT Reviewer → IT Head → Budget Owner → Accountant → CFO → CMD → Finance
       { label: 'Supervisor Approval',  role_key: 'supervisor',    step_order: 1, applies_to: 'CAPEX', amount_min: 0,           amount_max: 99999999, is_active: 1 },
-      { label: 'IT / PS Review',       role_key: 'it_admin',      step_order: 2, applies_to: 'CAPEX', amount_min: 0,           amount_max: 99999999, is_active: 1 },
-      { label: 'Budget Owner',         role_key: 'budget_owner',  step_order: 3, applies_to: 'CAPEX', amount_min: 0,           amount_max: 99999999, is_active: 1 },
-      { label: 'Accountant',           role_key: 'accountant',    step_order: 4, applies_to: 'CAPEX', amount_min: 0,           amount_max: 99999999, is_active: 1 },
-      { label: 'CFO Approval',         role_key: 'cfo',           step_order: 5, applies_to: 'CAPEX', amount_min: 500000,      amount_max: 99999999, is_active: 1 },
-      { label: 'CMD / MD Approval',    role_key: 'cmd',           step_order: 6, applies_to: 'CAPEX', amount_min: 2500000,     amount_max: 99999999, is_active: 1 },
-      { label: 'Finance / SAP Entry',  role_key: 'finance',       step_order: 7, applies_to: 'CAPEX', amount_min: 0,           amount_max: 99999999, is_active: 1 },
+      { label: 'IT Reviewer',          role_key: 'it_reviewer',   step_order: 2, applies_to: 'CAPEX', amount_min: 0,           amount_max: 99999999, is_active: 1 },
+      { label: 'IT Head Review',       role_key: 'it_admin',      step_order: 3, applies_to: 'CAPEX', amount_min: 0,           amount_max: 99999999, is_active: 1 },
+      { label: 'Budget Owner',         role_key: 'budget_owner',  step_order: 4, applies_to: 'CAPEX', amount_min: 0,           amount_max: 99999999, is_active: 1 },
+      { label: 'Accountant',           role_key: 'accountant',    step_order: 5, applies_to: 'CAPEX', amount_min: 0,           amount_max: 99999999, is_active: 1 },
+      { label: 'CFO Approval',         role_key: 'cfo',           step_order: 6, applies_to: 'CAPEX', amount_min: 500000,      amount_max: 99999999, is_active: 1 },
+      { label: 'CMD / MD Approval',    role_key: 'cmd',           step_order: 7, applies_to: 'CAPEX', amount_min: 2500000,     amount_max: 99999999, is_active: 1 },
+      { label: 'Finance / SAP Entry',  role_key: 'finance',       step_order: 8, applies_to: 'CAPEX', amount_min: 0,           amount_max: 99999999, is_active: 1 },
 
       // ── OPEX FLOW (Legacy GCARS: ends at Budget Owner with Sanction No.) ────
       // Non-IT OPEX: Requester → Supervisor → Budget Owner (End)
-      // IT OPEX:     Requester → Supervisor → IT Head → Budget Owner (End)
+      // IT OPEX:     Requester → Supervisor → IT Reviewer (Roopsi Kaila) → IT Head → Budget Owner (End)
       { label: 'Supervisor Approval',  role_key: 'supervisor',    step_order: 1, applies_to: 'OPEX',      amount_min: 0,           amount_max: 9999999999, is_active: 1 },
-      { label: 'IT Head Review',       role_key: 'it_admin',      step_order: 2, applies_to: 'OPEX',      amount_min: 0,           amount_max: 9999999999, is_active: 1 },
-      { label: 'Budget Owner',         role_key: 'budget_owner',  step_order: 3, applies_to: 'OPEX',      amount_min: 0,           amount_max: 9999999999, is_active: 1 },
+      { label: 'IT Reviewer',          role_key: 'it_reviewer',   step_order: 2, applies_to: 'OPEX',      amount_min: 0,           amount_max: 9999999999, is_active: 1 },
+      { label: 'IT Head Review',       role_key: 'it_admin',      step_order: 3, applies_to: 'OPEX',      amount_min: 0,           amount_max: 9999999999, is_active: 1 },
+      { label: 'Budget Owner',         role_key: 'budget_owner',  step_order: 4, applies_to: 'OPEX',      amount_min: 0,           amount_max: 9999999999, is_active: 1 },
 
       // ── IT ASSETS FLOW (Dynamic IT Hardware & Software CAPEX Flow) ──────────
-      // IT CAPEX: Requester → Supervisor → IT Head → Budget Owner → Accountant → CFO → CMD → Finance
+      // IT CAPEX: Requester → Supervisor → IT Reviewer → IT Head → Budget Owner → Accountant → CFO → CMD → Finance
       // (IT OPEX automatically terminates at Budget Owner)
       { label: 'Supervisor Approval',  role_key: 'supervisor',    step_order: 1, applies_to: 'IT_ASSETS', amount_min: 0,           amount_max: 9999999999, is_active: 1 },
-      { label: 'IT Head Review',       role_key: 'it_admin',      step_order: 2, applies_to: 'IT_ASSETS', amount_min: 0,           amount_max: 9999999999, is_active: 1 },
-      { label: 'Budget Owner',         role_key: 'budget_owner',  step_order: 3, applies_to: 'IT_ASSETS', amount_min: 0,           amount_max: 9999999999, is_active: 1 },
-      { label: 'Accountant',           role_key: 'accountant',    step_order: 4, applies_to: 'IT_ASSETS', amount_min: 0,           amount_max: 9999999999, is_active: 1 },
-      { label: 'CFO Approval',         role_key: 'cfo',           step_order: 5, applies_to: 'IT_ASSETS', amount_min: 500000,      amount_max: 9999999999, is_active: 1 },
-      { label: 'CMD / MD Approval',    role_key: 'cmd',           step_order: 6, applies_to: 'IT_ASSETS', amount_min: 2500000,     amount_max: 9999999999, is_active: 1 },
-      { label: 'Finance / SAP Entry',  role_key: 'finance',       step_order: 7, applies_to: 'IT_ASSETS', amount_min: 0,           amount_max: 9999999999, is_active: 1 },
+      { label: 'IT Reviewer',          role_key: 'it_reviewer',   step_order: 2, applies_to: 'IT_ASSETS', amount_min: 0,           amount_max: 9999999999, is_active: 1 },
+      { label: 'IT Head Review',       role_key: 'it_admin',      step_order: 3, applies_to: 'IT_ASSETS', amount_min: 0,           amount_max: 9999999999, is_active: 1 },
+      { label: 'Budget Owner',         role_key: 'budget_owner',  step_order: 4, applies_to: 'IT_ASSETS', amount_min: 0,           amount_max: 9999999999, is_active: 1 },
+      { label: 'Accountant',           role_key: 'accountant',    step_order: 5, applies_to: 'IT_ASSETS', amount_min: 0,           amount_max: 9999999999, is_active: 1 },
+      { label: 'CFO Approval',         role_key: 'cfo',           step_order: 6, applies_to: 'IT_ASSETS', amount_min: 500000,      amount_max: 9999999999, is_active: 1 },
+      { label: 'CMD / MD Approval',    role_key: 'cmd',           step_order: 7, applies_to: 'IT_ASSETS', amount_min: 2500000,     amount_max: 9999999999, is_active: 1 },
+      { label: 'Finance / SAP Entry',  role_key: 'finance',       step_order: 8, applies_to: 'IT_ASSETS', amount_min: 0,           amount_max: 9999999999, is_active: 1 },
     ];
 
     for (const s of defaults) {

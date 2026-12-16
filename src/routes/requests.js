@@ -89,15 +89,53 @@ function isITAssetGroup(groupId, groupName) {
 }
 
 /**
- * Resolves the active IT Head employee number from broad_function_head
- * (prioritizing 'IT Head', then 'it_admin', then users with role 'it_head'/'it_admin').
+ * Resolves the active IT Reviewer employee number (legacy GCARS role_id = 29, e.g. Roopsi Kaila).
+ */
+async function resolveITReviewerEmpNo() {
+  const [role29] = await db.query(
+    `SELECT u.emp_no FROM users u
+     JOIN role_user ru ON ru.user_id = u.id
+     WHERE ru.role_id = 29 AND u.status = 'Active' AND u.emp_no IS NOT NULL AND u.emp_no != ''
+     ORDER BY u.id ASC
+     LIMIT 1`
+  );
+  if (role29.length > 0 && role29[0].emp_no) {
+    return role29[0].emp_no;
+  }
+
+  const [roleByName] = await db.query(
+    `SELECT u.emp_no FROM users u
+     JOIN role_user ru ON ru.user_id = u.id
+     JOIN roles r ON r.id = ru.role_id
+     WHERE u.status = 'Active' AND u.emp_no IS NOT NULL AND u.emp_no != ''
+       AND LOWER(r.name) IN ('it_reviewer', 'it reviewer')
+     ORDER BY u.id ASC
+     LIMIT 1`
+  );
+  if (roleByName.length > 0 && roleByName[0].emp_no) {
+    return roleByName[0].emp_no;
+  }
+
+  const [bfhRows] = await db.query(
+    `SELECT emp_no FROM capex_master_broad_function_head
+     WHERE budget_owner = 'Active'
+       AND emp_no IS NOT NULL AND emp_no != ''
+       AND LOWER(head) LIKE '%it reviewer%'
+     ORDER BY id ASC
+     LIMIT 1`
+  );
+  return bfhRows[0]?.emp_no || null;
+}
+
+/**
+ * Resolves the active IT Head / IT Admin employee number (legacy GCARS role_id = 7 or broad_function_head 'IT Head').
  */
 async function resolveITHeadEmpNo() {
   const [bfhRows] = await db.query(
     `SELECT emp_no FROM capex_master_broad_function_head
      WHERE budget_owner = 'Active'
        AND emp_no IS NOT NULL AND emp_no != ''
-       AND (LOWER(head) LIKE '%it head%' OR LOWER(head) = 'it_admin' OR LOWER(head) LIKE '%it reviewer%')
+       AND (LOWER(head) LIKE '%it head%' OR LOWER(head) = 'it_admin' OR LOWER(head) = 'it admin')
      ORDER BY (LOWER(head) LIKE '%it head%') DESC, (LOWER(head) = 'it head') DESC, id ASC
      LIMIT 1`
   );
@@ -110,8 +148,8 @@ async function resolveITHeadEmpNo() {
      JOIN role_user ru ON ru.user_id = u.id
      JOIN roles r ON r.id = ru.role_id
      WHERE u.status = 'Active' AND u.emp_no IS NOT NULL AND u.emp_no != ''
-       AND LOWER(r.name) IN ('it_head', 'it_admin', 'it_reviewer')
-     ORDER BY (LOWER(r.name) = 'it_head') DESC, u.id ASC
+       AND (ru.role_id = 7 OR LOWER(r.name) IN ('it_head', 'it_admin'))
+     ORDER BY (LOWER(r.name) = 'it_head') DESC, (ru.role_id = 7) DESC, u.id ASC
      LIMIT 1`
   );
   return roleRows[0]?.emp_no || null;
@@ -183,18 +221,27 @@ async function getWorkflowChain(sbu, requestType, amount, userId, isITAsset = tr
   if (!steps.length) {
     steps = [
       { id: 0, flow_id: flowId || 1, step_order: 1, step_name: 'Supervisor Approval', role_key: 'supervisor', label: 'Direct Supervisor', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
-      ...(isITAsset ? [{ id: 0, flow_id: flowId || 1, step_order: 2, step_name: 'IT Head Review', role_key: 'it_admin', label: 'IT Head', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 }] : []),
-      { id: 0, flow_id: flowId || 1, step_order: 3, step_name: 'Budget Owner Approval', role_key: 'budget_owner', label: 'Budget Owner', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
+      ...(isITAsset ? [
+        { id: 0, flow_id: flowId || 1, step_order: 2, step_name: 'IT Reviewer', role_key: 'it_reviewer', label: 'IT Reviewer', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
+        { id: 0, flow_id: flowId || 1, step_order: 3, step_name: 'IT Head Review', role_key: 'it_admin', label: 'IT Head', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 }
+      ] : []),
+      { id: 0, flow_id: flowId || 1, step_order: 4, step_name: 'Budget Owner Approval', role_key: 'budget_owner', label: 'Budget Owner', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
       ...(!isOpex ? [
-        { id: 0, flow_id: flowId || 1, step_order: 4, step_name: 'Accountant Review', role_key: 'accountant', label: 'Divisional Accountant', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
-        { id: 0, flow_id: flowId || 1, step_order: 5, step_name: 'CFO Approval', role_key: 'cfo', label: 'Chief Financial Officer', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
-        { id: 0, flow_id: flowId || 1, step_order: 6, step_name: 'CMD Approval', role_key: 'cmd', label: 'Managing Director', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
-        { id: 0, flow_id: flowId || 1, step_order: 7, step_name: 'Finance Sanction', role_key: 'finance', label: 'Finance Head', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 }
+        { id: 0, flow_id: flowId || 1, step_order: 5, step_name: 'Accountant Review', role_key: 'accountant', label: 'Divisional Accountant', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
+        { id: 0, flow_id: flowId || 1, step_order: 6, step_name: 'CFO Approval', role_key: 'cfo', label: 'Chief Financial Officer', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
+        { id: 0, flow_id: flowId || 1, step_order: 7, step_name: 'CMD Approval', role_key: 'cmd', label: 'Managing Director', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
+        { id: 0, flow_id: flowId || 1, step_order: 8, step_name: 'Finance Sanction', role_key: 'finance', label: 'Finance Head', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 }
       ] : [])
     ];
   }
 
   const filtered = steps.filter(s => {
+    if (s.role_key === 'it_reviewer' && !isITAsset) {
+      if (requestRecord && (requestRecord.it_reviewer_approve || requestRecord.active_approver === 'it_reviewer')) {
+        return true;
+      }
+      return false;
+    }
     if (s.role_key === 'it_admin' && !isITAsset) {
       if (requestRecord && (requestRecord.it_approve || requestRecord.active_approver === 'it_admin')) {
         return true;
@@ -209,12 +256,31 @@ async function getWorkflowChain(sbu, requestType, amount, userId, isITAsset = tr
     return Number(amount) >= Number(s.amount_min) && Number(amount) <= Number(s.amount_max);
   });
 
-  // Guarantee IT Head review step on fallback/OPEX flows when no dedicated IT_ASSETS flow is configured
+  // Guarantee IT Reviewer (e.g. Roopsi Kaila, role_id=29) right after Supervisor and before IT Head / Budget Owner for all IT requests
+  if (isITAsset && !filtered.some(s => s.role_key === 'it_reviewer')) {
+    const itRevStep = {
+      id: 0,
+      flow_id: flowId || 1,
+      step_order: 2,
+      step_name: 'IT Reviewer',
+      department: 'All',
+      role_key: 'it_reviewer',
+      label: 'IT Reviewer',
+      amount_min: 0,
+      amount_max: 9999999999,
+      applies_to: 'BOTH',
+      is_active: 1
+    };
+    const supIdx = filtered.findIndex(s => s.role_key === 'supervisor');
+    filtered.splice(supIdx >= 0 ? supIdx + 1 : 0, 0, itRevStep);
+  }
+
+  // Guarantee IT Head review step right after IT Reviewer (or Supervisor) for all IT requests
   if (isITAsset && !filtered.some(s => s.role_key === 'it_admin')) {
     const itStep = {
       id: 0,
       flow_id: flowId || 1,
-      step_order: 2,
+      step_order: 3,
       step_name: 'IT Head Review',
       department: 'All',
       role_key: 'it_admin',
@@ -224,8 +290,10 @@ async function getWorkflowChain(sbu, requestType, amount, userId, isITAsset = tr
       applies_to: 'BOTH',
       is_active: 1
     };
+    const revIdx = filtered.findIndex(s => s.role_key === 'it_reviewer');
     const supIdx = filtered.findIndex(s => s.role_key === 'supervisor');
-    filtered.splice(supIdx >= 0 ? supIdx + 1 : 0, 0, itStep);
+    const insertAt = revIdx >= 0 ? revIdx + 1 : (supIdx >= 0 ? supIdx + 1 : 0);
+    filtered.splice(insertAt, 0, itStep);
   }
 
   // Guarantee Budget Owner step exists as the final approver for OPEX (including IT OPEX)
@@ -397,6 +465,10 @@ async function determineSpecificApprover(requestId, roleKey) {
     }
   }
 
+  if (roleKey === 'it_reviewer') {
+     return await resolveITReviewerEmpNo();
+  }
+
   if (roleKey === 'it_admin') {
      return await resolveITHeadEmpNo();
   }
@@ -544,6 +616,7 @@ router.get('/', async (req, res) => {
       'supervisor': 'Direct Supervisor',
       'budget_owner': 'Budget Owner',
       'accountant': 'Divisional Accountant',
+      'it_reviewer': 'IT Reviewer',
       'it_admin': 'IT Head',
       'cfo': 'Chief Financial Officer',
       'cmd': 'Managing Director',
@@ -720,6 +793,7 @@ router.get('/:id', async (req, res) => {
       'supervisor': 'Direct Supervisor',
       'budget_owner': 'Budget Owner',
       'accountant': 'Divisional Accountant',
+      'it_reviewer': 'IT Reviewer',
       'it_admin': 'IT Head',
       'cfo': 'Chief Financial Officer',
       'cmd': 'Managing Director',
@@ -733,7 +807,8 @@ router.get('/:id', async (req, res) => {
       'supervisor':   { status: 'supervisor_approve', date: 'supervisor_approve_date', comment: 'supervisor_comment' },
       'budget_owner': { status: 'owner_approve',      date: 'owner_approve_date',      comment: 'budget_owner_comment' },
       'accountant':   { status: 'accountant_approve', date: 'accountant_approve_date', comment: 'accountant_comment' },
-      'it_admin':     { status: 'it_approve',         date: 'it_approve_date',         comment: 'it_reviewer_comment' },
+      'it_reviewer':  { status: 'it_reviewer_approve', date: 'it_reviewer_approve_date', comment: 'it_reviewer_comment' },
+      'it_admin':     { status: 'it_approve',          date: 'it_approve_date',          comment: 'it_reviewer_comment' },
       'cfo':          { status: 'cfo_approve',        date: 'cfo_approve_date',        comment: 'cfo_comment' },
       'cmd':          { status: 'cmd_approve',        date: 'cmd_approve_date',        comment: 'cmd_comment' },
       'finance':      { status: 'finance_approve',    date: 'finance_approve_date',    comment: 'finance_comment' },
@@ -1294,6 +1369,7 @@ router.post('/:id/approve', async (req, res) => {
       'cfo': { approve: 'cfo_approve', date: 'cfo_approve_date', comment: 'cfo_comment' },
       'cmd': { approve: 'cmd_approve', date: 'cmd_approve_date', comment: 'cmd_comment' },
       'finance': { approve: 'finance_approve', date: 'finance_approve_date', comment: 'finance_comment' },
+      'it_reviewer': { approve: 'it_reviewer_approve', date: 'it_reviewer_approve_date', comment: 'it_reviewer_comment' },
       'it_admin': { approve: 'it_approve', date: 'it_approve_date', comment: 'it_reviewer_comment' },
       'leadership_review': { approve: 'cmd_approve', date: 'cmd_approve_date', comment: 'cmd_comment' },
     };
@@ -1691,7 +1767,8 @@ router.post('/bulk-approve', async (req, res) => {
         'cfo': { approve: 'cfo_approve', date: 'cfo_approve_date', comment: 'cfo_comment' },
         'cmd': { approve: 'cmd_approve', date: 'cmd_approve_date', comment: 'cmd_comment' },
         'finance': { approve: 'finance_approve', date: 'finance_approve_date', comment: 'finance_comment' },
-        'it_admin': { approve: 'it_approve', date: 'it_approve_date', comment: 'it_reviewer_comment' },
+        'it_reviewer': { approve: 'it_reviewer_approve', date: 'it_reviewer_approve_date', comment: 'it_reviewer_comment' },
+      'it_admin': { approve: 'it_approve', date: 'it_approve_date', comment: 'it_reviewer_comment' },
       };
 
       if (levelMap[approveLevel]) {
