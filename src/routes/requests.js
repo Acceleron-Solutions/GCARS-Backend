@@ -731,6 +731,124 @@ const upload = multer({
 
 // ...
 
+/**
+ * Resolves the matching active budget allocation and remaining balance when
+ * Finance changes Asset Type (or Budget Type) at the final step.
+ */
+async function resolveAssetBudgetCheck(conn, request, assetTypeId, budgetTypeVal) {
+  const effectiveBt = Number(budgetTypeVal || request.budget_type || 1);
+  const isOpex = effectiveBt === 3 || String(request.request_type || '').toUpperCase() === 'OPEX';
+  const required = Number(request.amount_ext_gst || 0);
+
+  let activeYear = new Date(request.created_at || Date.now()).getFullYear();
+  try {
+    const [ys] = await conn.query("SELECT setting_value FROM system_settings WHERE setting_key = 'active_calendar_year' LIMIT 1");
+    if (ys.length && Number(ys[0].setting_value)) activeYear = Number(ys[0].setting_value);
+  } catch {}
+
+  let effSbuId = request.is_loc_request === 'Y' ? request.loc_sbu : null;
+  let effBfunId = request.is_loc_request === 'Y' ? request.lcc_bfn : null;
+  let effLocId = null;
+
+  if (request.is_loc_request === 'Y' && request.loc_location) {
+    const [locLookup] = await conn.query(
+      'SELECT id FROM capex_master_location WHERE BINARY loc_code = BINARY ? OR id = ? ORDER BY (BINARY loc_code = BINARY ?) DESC LIMIT 1',
+      [String(request.loc_location), Number(request.loc_location) || 0, String(request.loc_location)]
+    );
+    if (locLookup.length) effLocId = locLookup[0].id;
+  }
+
+  if (!effSbuId || !effBfunId || !effLocId) {
+    const [empRows] = await conn.query(
+      'SELECT sbu_id, b_func_id, location_id FROM capex_master_employee WHERE emp_no = ? ORDER BY id DESC LIMIT 1',
+      [request.emp_no]
+    );
+    if (empRows.length) {
+      if (!effSbuId) effSbuId = empRows[0].sbu_id;
+      if (!effBfunId) effBfunId = empRows[0].b_func_id;
+      if (!effLocId) effLocId = empRows[0].location_id;
+    }
+  }
+
+  const [allocRows] = await conn.query(
+    `SELECT ca.id, ca.budgeted_amount, ca.committed_amount, ca.budget_amount_consumed, ca.year,
+            ca.asset_type, be.entity_name, at2.asset_name as alloc_asset_type_name
+     FROM capex_allocation ca
+     JOIN capex_budget_entity be ON be.id = ca.budget_entity
+     LEFT JOIN capex_master_asset_type at2 ON at2.id = ca.asset_type
+     WHERE ca.status = 'Active'
+       AND ca.year = ?
+       AND (ca.budget_type = ? OR ? = 2)
+       AND (be.sbu_id IS NULL OR be.sbu_id = '' OR be.sbu_id = '0' OR FIND_IN_SET(?, REPLACE(be.sbu_id, ' ', '')) > 0)
+       AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0)
+       AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)
+       AND (ca.asset_type = ? OR ca.asset_type IS NULL)
+     ORDER BY (ca.asset_type = ?) DESC,
+              (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
+              (be.b_fun_id IS NOT NULL AND be.b_fun_id != '' AND be.b_fun_id != '0') DESC,
+              (be.sbu_id IS NOT NULL AND be.sbu_id != '' AND be.sbu_id != '0') DESC,
+              ca.id DESC
+     LIMIT 1`,
+    [activeYear, effectiveBt, effectiveBt, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), assetTypeId, assetTypeId]
+  );
+
+  if (!allocRows.length) {
+    return {
+      found: false,
+      isOpex,
+      isNonBudgeted: effectiveBt === 2,
+      allocation: null,
+      available: 0,
+      required,
+      isOver: !isOpex && effectiveBt !== 2 && required > 0,
+    };
+  }
+
+  const a = allocRows[0];
+  const budgeted = Number(a.budgeted_amount || 0);
+  const committed = Number(a.committed_amount || 0);
+  const consumed = Number(a.budget_amount_consumed || 0);
+  const sameAlloc = request.budget_allocation_id && String(a.id) === String(request.budget_allocation_id);
+  const effectiveCommitted = sameAlloc ? Math.max(committed - required, 0) : committed;
+  const available = budgeted - effectiveCommitted - consumed;
+
+  return {
+    found: true,
+    isOpex,
+    isNonBudgeted: effectiveBt === 2,
+    allocation: {
+      id: a.id,
+      entity_name: a.entity_name || 'Department Budget Pool',
+      asset_type_name: a.alloc_asset_type_name || 'All Assets',
+      year: a.year,
+      budgeted_amount: budgeted,
+      committed_amount: effectiveCommitted,
+      consumed_amount: consumed,
+      available_amount: available,
+    },
+    available,
+    required,
+    isOver: !isOpex && effectiveBt !== 2 && required > 0 && available < required,
+  };
+}
+
+// GET /api/requests/:id/check-asset-budget - live remaining budget check when Finance changes asset_type
+router.get('/:id/check-asset-budget', async (req, res) => {
+  try {
+    const [rows] = await db.query('SELECT * FROM capex_request WHERE id = ?', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ success: false, message: 'Request not found' });
+    const request = rows[0];
+    const assetTypeId = parseInt(req.query.asset_type || request.asset_type, 10);
+    if (!assetTypeId) return res.status(400).json({ success: false, message: 'asset_type is required' });
+
+    const result = await resolveAssetBudgetCheck(db, request, assetTypeId, req.query.budget_type);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('[Check Asset Budget Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to check asset budget' });
+  }
+});
+
 // GET /api/requests/:id - single request detail
 router.get('/:id', async (req, res) => {
   try {
@@ -787,7 +905,9 @@ router.get('/:id', async (req, res) => {
     if (userRolesLower.includes('finance_admin') && !userRolesLower.includes('finance')) userRolesLower.push('finance');
     const approverRoles = userRolesLower.filter(r => WORKFLOW_APPROVER_ROLES.includes(r));
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
-    const isApprover = (hasAssignedApprover && String(request.active_approver_emp_no) === empNo)
+    const isFinanceAdminAtFinanceStep = userRolesLower.includes('finance_admin') && String(request.active_approver || '').toLowerCase() === 'finance';
+    const isApprover = isFinanceAdminAtFinanceStep
+      || (hasAssignedApprover && String(request.active_approver_emp_no) === empNo)
       || (!hasAssignedApprover && approverRoles.includes(String(request.active_approver || '').toLowerCase()));
     const [trackRows] = await db.query('SELECT id FROM capex_request_track WHERE capex_request_id = ? AND emp_no = ? LIMIT 1', [request.id, empNo]);
     const inTrack = trackRows.length > 0;
@@ -1366,7 +1486,8 @@ router.post('/:id/approve', async (req, res) => {
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
     const isDesignatedEmp = hasAssignedApprover && String(request.active_approver_emp_no) === String(req.user.emp_no);
     const isRoleMatch = userRolesLower.includes(String(request.active_approver || '').toLowerCase());
-    const isAuthorized = isAdmin || (hasAssignedApprover ? isDesignatedEmp : isRoleMatch);
+    const isFinanceAdminAtFinanceStep = userRolesLower.includes('finance_admin') && String(request.active_approver || '').toLowerCase() === 'finance';
+    const isAuthorized = isAdmin || isFinanceAdminAtFinanceStep || (hasAssignedApprover ? isDesignatedEmp : isRoleMatch);
 
     if (!isAuthorized) {
        await connection.rollback();
@@ -1426,6 +1547,8 @@ router.post('/:id/approve', async (req, res) => {
       updateParams.push(now, comment);
     }
 
+    let effectiveAllocationId = request.budget_allocation_id || null;
+
     if (approveLevel === 'finance') {
        const newBudgetType = req.body.budget_type ?? req.body.budget_type_id;
        if (newBudgetType) {
@@ -1433,9 +1556,45 @@ router.post('/:id/approve', async (req, res) => {
          updateParams.push(newBudgetType);
        }
 
+       if (req.body.costcentre !== undefined && String(req.body.costcentre).trim() !== '') {
+         updateFields.push(`costcentre = ?`);
+         updateParams.push(String(req.body.costcentre).trim());
+       }
+
+       if (req.body.asset_counter !== undefined) {
+         const ac = String(req.body.asset_counter).trim().toUpperCase();
+         if (['I', 'B'].includes(ac)) {
+           updateFields.push(`asset_counter = ?`);
+           updateParams.push(ac);
+         }
+       }
+
        if (req.body.asset_type) {
          const newAssetTypeId = parseInt(req.body.asset_type, 10);
          if (!isNaN(newAssetTypeId) && newAssetTypeId > 0) {
+           const assetChanged = Number(newAssetTypeId) !== Number(request.asset_type);
+           if (assetChanged) {
+             const budgetCheck = await resolveAssetBudgetCheck(connection, request, newAssetTypeId, newBudgetType || request.budget_type);
+             if (budgetCheck.isOver && !req.body.allow_non_budgeted) {
+               await connection.rollback();
+               connection.release();
+               return res.status(400).json({
+                 success: false,
+                 code: 'INSUFFICIENT_BUDGET',
+                 available: budgetCheck.available,
+                 required: budgetCheck.required,
+                 message: budgetCheck.found
+                   ? `Insufficient remaining budget for selected Asset Type (Available: ₹${budgetCheck.available.toLocaleString('en-IN')}, Required: ₹${budgetCheck.required.toLocaleString('en-IN')}).`
+                   : `No active budget allocation found for the selected Asset Type in this department/year.`
+               });
+             }
+             if (budgetCheck.found && budgetCheck.allocation) {
+               effectiveAllocationId = budgetCheck.allocation.id;
+               updateFields.push(`budget_allocation_id = ?`);
+               updateParams.push(effectiveAllocationId);
+             }
+           }
+
            updateFields.push(`asset_type = ?`);
            updateParams.push(newAssetTypeId);
 
@@ -1520,9 +1679,27 @@ router.post('/:id/approve', async (req, res) => {
 
     await connection.query(`UPDATE capex_request SET ${updateFields.join(', ')} WHERE id = ?`, updateParams);
 
-    // BUG-05: Budget consumption
-    if (approveLevel === 'finance' && request.budget_allocation_id) {
-       await connection.query('UPDATE capex_allocation SET committed_amount = GREATEST(committed_amount - ?, 0), budget_amount_consumed = budget_amount_consumed + ? WHERE id = ?', [request.amount_ext_gst, request.amount_ext_gst, request.budget_allocation_id]);
+    // BUG-05: Budget consumption (supports asset/allocation switch at Finance step)
+    if (approveLevel === 'finance') {
+       const amt = Number(request.amount_ext_gst || 0);
+       if (amt > 0) {
+         const oldAllocId = request.budget_allocation_id || null;
+         if (oldAllocId && effectiveAllocationId && String(oldAllocId) !== String(effectiveAllocationId)) {
+           await connection.query(
+             'UPDATE capex_allocation SET committed_amount = GREATEST(COALESCE(committed_amount, 0) - ?, 0) WHERE id = ?',
+             [amt, oldAllocId]
+           );
+           await connection.query(
+             'UPDATE capex_allocation SET budget_amount_consumed = COALESCE(budget_amount_consumed, 0) + ? WHERE id = ?',
+             [amt, effectiveAllocationId]
+           );
+         } else if (effectiveAllocationId) {
+           await connection.query(
+             'UPDATE capex_allocation SET committed_amount = GREATEST(COALESCE(committed_amount, 0) - ?, 0), budget_amount_consumed = COALESCE(budget_amount_consumed, 0) + ? WHERE id = ?',
+             [amt, amt, effectiveAllocationId]
+           );
+         }
+       }
     }
 
     // Log track
@@ -1574,7 +1751,13 @@ router.post('/:id/approve', async (req, res) => {
        }
     }
 
-    res.json({ success: true, message: 'Request approved' });
+    res.json({
+      success: true,
+      next_level: isFinal ? 'Final' : nextLevel,
+      message: isFinal
+        ? 'Request approved — Sanction number generated'
+        : `Approved at ${approveLevel} level — moved to ${nextLevel}`
+    });
   } catch (err) {
     console.error(err);
     if (connection) {
@@ -1609,6 +1792,32 @@ router.patch('/:id', async (req, res) => {
     if (asset_type !== undefined) {
       const atId = parseInt(asset_type, 10);
       if (!isNaN(atId) && atId > 0) {
+        if (Number(atId) !== Number(request.asset_type)) {
+          const budgetCheck = await resolveAssetBudgetCheck(db, request, atId, req.body.budget_type ?? budget_type_id ?? request.budget_type);
+          if (budgetCheck.isOver && !req.body.allow_non_budgeted) {
+            return res.status(400).json({
+              success: false,
+              code: 'INSUFFICIENT_BUDGET',
+              available: budgetCheck.available,
+              required: budgetCheck.required,
+              message: budgetCheck.found
+                ? `Insufficient remaining budget for selected Asset Type (Available: ₹${budgetCheck.available.toLocaleString('en-IN')}, Required: ₹${budgetCheck.required.toLocaleString('en-IN')}).`
+                : `No active budget allocation found for the selected Asset Type in this department/year.`
+            });
+          }
+          if (budgetCheck.found && budgetCheck.allocation && String(budgetCheck.allocation.id) !== String(request.budget_allocation_id || '')) {
+            const amt = Number(request.amount_ext_gst || 0);
+            if (amt > 0 && Number(request.budget_type) !== 3) {
+              if (request.budget_allocation_id) {
+                await db.query('UPDATE capex_allocation SET committed_amount = GREATEST(COALESCE(committed_amount, 0) - ?, 0) WHERE id = ?', [amt, request.budget_allocation_id]);
+              }
+              await db.query('UPDATE capex_allocation SET committed_amount = COALESCE(committed_amount, 0) + ? WHERE id = ?', [amt, budgetCheck.allocation.id]);
+            }
+            updateFields.push('budget_allocation_id = ?');
+            updateParams.push(budgetCheck.allocation.id);
+          }
+        }
+
         updateFields.push('asset_type = ?');
         updateParams.push(atId);
 
@@ -1637,6 +1846,21 @@ router.patch('/:id', async (req, res) => {
       updateFields.push('asset_no = ?');
       updateParams.push(asset_no);
       logNote.push(`SAP Asset number updated to ${asset_no}`);
+    }
+
+    if (req.body.costcentre !== undefined && String(req.body.costcentre).trim() !== '') {
+      updateFields.push('costcentre = ?');
+      updateParams.push(String(req.body.costcentre).trim());
+      logNote.push(`Cost center updated to ${String(req.body.costcentre).trim()}`);
+    }
+
+    if (req.body.asset_counter !== undefined) {
+      const ac = String(req.body.asset_counter).trim().toUpperCase();
+      if (['I', 'B'].includes(ac)) {
+        updateFields.push('asset_counter = ?');
+        updateParams.push(ac);
+        logNote.push(`Asset creation mode updated to ${ac === 'B' ? 'Bulk (B)' : 'Individual (I)'}`);
+      }
     }
 
     if (asset_name !== undefined) {
@@ -1708,7 +1932,8 @@ router.post('/:id/reject', async (req, res) => {
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
     const isDesignatedEmp = hasAssignedApprover && String(request.active_approver_emp_no) === String(req.user.emp_no);
     const isRoleMatch = userRolesLower.includes(String(request.active_approver || '').toLowerCase());
-    const isAuthorized = isAdmin || (hasAssignedApprover ? isDesignatedEmp : isRoleMatch);
+    const isFinanceAdminAtFinanceStep = userRolesLower.includes('finance_admin') && String(request.active_approver || '').toLowerCase() === 'finance';
+    const isAuthorized = isAdmin || isFinanceAdminAtFinanceStep || (hasAssignedApprover ? isDesignatedEmp : isRoleMatch);
 
     if (!isAuthorized) {
        await connection.rollback();
