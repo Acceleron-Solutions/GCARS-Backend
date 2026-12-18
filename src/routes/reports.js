@@ -158,10 +158,14 @@ router.get('/all-requests', async (req, res) => {
     let where  = 'WHERE 1=1';
     const params = [];
 
-    // Non-privileged scope: requester, active approver (strict emp_no match; role match only if unassigned), or prior track participant
+    // Non-privileged scope: requester, active approver (strict emp_no match; workflow-role match only if unassigned), or prior track participant
     if (!canViewAll) {
-      const empNo = req.user?.emp_no || '__NONE__';
-      const userRoles = [req.user?.user_type, ...(req.user?.roles || [])].filter(Boolean).map(r => String(r).toLowerCase());
+      const empNo = req.user?.emp_no && String(req.user.emp_no).trim() !== '' ? String(req.user.emp_no).trim() : '__NONE__';
+      const WORKFLOW_APPROVER_ROLES = ['supervisor', 'it_reviewer', 'it_admin', 'it_head', 'budget_owner', 'accountant', 'business_head', 'cfo', 'ceo', 'cmd', 'finance', 'finance_admin', 'bulk_approver', 'ps_user'];
+      const userRoles = [req.user?.user_type, ...(req.user?.roles || [])]
+        .filter(Boolean)
+        .map(r => String(r).toLowerCase())
+        .filter(r => WORKFLOW_APPROVER_ROLES.includes(r));
       where += ` AND (
         cr.emp_no = ?
         OR cr.active_approver_emp_no = ?

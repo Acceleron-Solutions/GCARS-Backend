@@ -540,13 +540,16 @@ router.get('/', async (req, res) => {
   try {
     const { status, type, page = 1, limit = 20, search = '', view } = req.query;
     const offset = (page - 1) * limit;
-    const adminRoles = ['admin', 'superadmin', 'super_admin'];
-    const isAdmin = adminRoles.includes(req.user.user_type) || req.user.roles?.some(r => adminRoles.includes(r));
+    const ORG_VIEW_ROLES = ['admin', 'superadmin', 'super_admin', 'finance_admin', 'finance', 'cfo', 'cmd'];
+    const canViewAll = ORG_VIEW_ROLES.includes(String(req.user.user_type || '').toLowerCase())
+      || req.user.roles?.some(r => ORG_VIEW_ROLES.includes(String(r).toLowerCase()));
+    const empNo = req.user.emp_no && String(req.user.emp_no).trim() !== '' ? String(req.user.emp_no).trim() : '__NO_EMP__';
 
     let where = 'WHERE 1=1';
     const params = [];
 
-    // Apply view filters (strict scoping: role-queue match only applies when active_approver_emp_no is unassigned)
+    // Apply view filters (strict scoping: general users without approver roles ONLY see their own requests & their approvals)
+    const WORKFLOW_APPROVER_ROLES = ['supervisor', 'it_reviewer', 'it_admin', 'it_head', 'budget_owner', 'accountant', 'business_head', 'cfo', 'ceo', 'cmd', 'finance', 'finance_admin', 'bulk_approver', 'ps_user'];
     const userRolesLower = [req.user.user_type, ...(req.user.roles || [])]
       .filter(Boolean)
       .map(r => String(r).toLowerCase());
@@ -556,33 +559,48 @@ router.get('/', async (req, res) => {
     if (userRolesLower.includes('finance_admin') && !userRolesLower.includes('finance')) {
       userRolesLower.push('finance');
     }
+    const approverRoles = userRolesLower.filter(r => WORKFLOW_APPROVER_ROLES.includes(r));
 
     if (view === 'my_requests') {
       where += ` AND cr.emp_no = ?`;
-      params.push(req.user.emp_no);
+      params.push(empNo);
     } else if (view === 'to_approve') {
-      where += ` AND (
-        cr.active_approver_emp_no = ?
-        OR ((cr.active_approver_emp_no IS NULL OR cr.active_approver_emp_no = '') AND LOWER(cr.active_approver) IN (?))
-      ) AND cr.status IN ('Pending', 'Initiated', 'IN PROGRESS')`;
-      params.push(req.user.emp_no, userRolesLower.length ? userRolesLower : ['__none__']);
+      if (approverRoles.length > 0) {
+        where += ` AND (
+          cr.active_approver_emp_no = ?
+          OR ((cr.active_approver_emp_no IS NULL OR cr.active_approver_emp_no = '') AND LOWER(cr.active_approver) IN (?))
+        ) AND cr.status IN ('Pending', 'Initiated', 'IN PROGRESS')`;
+        params.push(empNo, approverRoles);
+      } else {
+        where += ` AND cr.active_approver_emp_no = ? AND cr.status IN ('Pending', 'Initiated', 'IN PROGRESS')`;
+        params.push(empNo);
+      }
     } else if (view === 'history') {
-      if (!isAdmin) {
+      if (!canViewAll) {
         where += ` AND (
           cr.emp_no = ?
           OR EXISTS (SELECT 1 FROM capex_request_track crt WHERE crt.capex_request_id = cr.id AND crt.emp_no = ?)
         )`;
-        params.push(req.user.emp_no, req.user.emp_no);
+        params.push(empNo, empNo);
       }
-    } else if (!isAdmin) {
-      // Uniform default for regular users: ONLY requests raised by them, pending their approval, or previously acted on by them
-      where += ` AND (
-        cr.emp_no = ? 
-        OR cr.active_approver_emp_no = ? 
-        OR ((cr.active_approver_emp_no IS NULL OR cr.active_approver_emp_no = '') AND LOWER(cr.active_approver) IN (?))
-        OR EXISTS (SELECT 1 FROM capex_request_track crt WHERE crt.capex_request_id = cr.id AND crt.emp_no = ?)
-      )`;
-      params.push(req.user.emp_no, req.user.emp_no, userRolesLower.length ? userRolesLower : ['__none__'], req.user.emp_no);
+    } else if (!canViewAll) {
+      // Uniform default for general/non-privileged users: ONLY requests raised by them, pending their approval, or previously acted on by them
+      if (approverRoles.length > 0) {
+        where += ` AND (
+          cr.emp_no = ? 
+          OR cr.active_approver_emp_no = ? 
+          OR ((cr.active_approver_emp_no IS NULL OR cr.active_approver_emp_no = '') AND LOWER(cr.active_approver) IN (?))
+          OR EXISTS (SELECT 1 FROM capex_request_track crt WHERE crt.capex_request_id = cr.id AND crt.emp_no = ?)
+        )`;
+        params.push(empNo, empNo, approverRoles, empNo);
+      } else {
+        where += ` AND (
+          cr.emp_no = ? 
+          OR cr.active_approver_emp_no = ? 
+          OR EXISTS (SELECT 1 FROM capex_request_track crt WHERE crt.capex_request_id = cr.id AND crt.emp_no = ?)
+        )`;
+        params.push(empNo, empNo, empNo);
+      }
     }
 
     if (status) { where += ' AND cr.status = ?'; params.push(status); }
@@ -758,18 +776,23 @@ router.get('/:id', async (req, res) => {
       }
     }
 
-    const isAdmin = ['admin', 'superadmin', 'super_admin'].includes(req.user.user_type) || req.user.roles?.some(r => ['admin', 'superadmin', 'super_admin'].includes(r));
-    const isOwner = String(request.emp_no) === String(req.user.emp_no);
+    const ORG_VIEW_ROLES = ['admin', 'superadmin', 'super_admin', 'finance_admin', 'finance', 'cfo', 'cmd'];
+    const canViewAll = ORG_VIEW_ROLES.includes(String(req.user.user_type || '').toLowerCase())
+      || req.user.roles?.some(r => ORG_VIEW_ROLES.includes(String(r).toLowerCase()));
+    const empNo = req.user.emp_no && String(req.user.emp_no).trim() !== '' ? String(req.user.emp_no).trim() : '__NO_EMP__';
+    const isOwner = String(request.emp_no) === empNo;
+    const WORKFLOW_APPROVER_ROLES = ['supervisor', 'it_reviewer', 'it_admin', 'it_head', 'budget_owner', 'accountant', 'business_head', 'cfo', 'ceo', 'cmd', 'finance', 'finance_admin', 'bulk_approver', 'ps_user'];
     const userRolesLower = [req.user.user_type, ...(req.user.roles || [])].filter(Boolean).map(r => String(r).toLowerCase());
     if (userRolesLower.includes('it_head') && !userRolesLower.includes('it_admin')) userRolesLower.push('it_admin');
     if (userRolesLower.includes('finance_admin') && !userRolesLower.includes('finance')) userRolesLower.push('finance');
+    const approverRoles = userRolesLower.filter(r => WORKFLOW_APPROVER_ROLES.includes(r));
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
-    const isApprover = (hasAssignedApprover && String(request.active_approver_emp_no) === String(req.user.emp_no))
-      || (!hasAssignedApprover && userRolesLower.includes(String(request.active_approver || '').toLowerCase()));
-    const [trackRows] = await db.query('SELECT id FROM capex_request_track WHERE capex_request_id = ? AND emp_no = ? LIMIT 1', [request.id, req.user.emp_no]);
+    const isApprover = (hasAssignedApprover && String(request.active_approver_emp_no) === empNo)
+      || (!hasAssignedApprover && approverRoles.includes(String(request.active_approver || '').toLowerCase()));
+    const [trackRows] = await db.query('SELECT id FROM capex_request_track WHERE capex_request_id = ? AND emp_no = ? LIMIT 1', [request.id, empNo]);
     const inTrack = trackRows.length > 0;
     
-    if (!isAdmin && !isOwner && !isApprover && !inTrack) {
+    if (!canViewAll && !isOwner && !isApprover && !inTrack) {
        return res.status(403).json({ success: false, message: 'Forbidden: You do not have access to this request' });
     }
 
