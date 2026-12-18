@@ -222,15 +222,14 @@ async function getWorkflowChain(sbu, requestType, amount, userId, isITAsset = tr
     steps = [
       { id: 0, flow_id: flowId || 1, step_order: 1, step_name: 'Supervisor Approval', role_key: 'supervisor', label: 'Direct Supervisor', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
       ...(isITAsset ? [
-        { id: 0, flow_id: flowId || 1, step_order: 2, step_name: 'IT Reviewer', role_key: 'it_reviewer', label: 'IT Reviewer', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
-        { id: 0, flow_id: flowId || 1, step_order: 3, step_name: 'IT Head Review', role_key: 'it_admin', label: 'IT Head', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 }
+        { id: 0, flow_id: flowId || 1, step_order: 2, step_name: 'IT Reviewer', role_key: 'it_reviewer', label: 'IT Reviewer', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 }
       ] : []),
-      { id: 0, flow_id: flowId || 1, step_order: 4, step_name: 'Budget Owner Approval', role_key: 'budget_owner', label: 'Budget Owner', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
+      { id: 0, flow_id: flowId || 1, step_order: 3, step_name: 'Budget Owner Approval', role_key: 'budget_owner', label: 'Budget Owner', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
       ...(!isOpex ? [
-        { id: 0, flow_id: flowId || 1, step_order: 5, step_name: 'Accountant Review', role_key: 'accountant', label: 'Divisional Accountant', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
-        { id: 0, flow_id: flowId || 1, step_order: 6, step_name: 'CFO Approval', role_key: 'cfo', label: 'Chief Financial Officer', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
-        { id: 0, flow_id: flowId || 1, step_order: 7, step_name: 'CMD Approval', role_key: 'cmd', label: 'Managing Director', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
-        { id: 0, flow_id: flowId || 1, step_order: 8, step_name: 'Finance Sanction', role_key: 'finance', label: 'Finance Head', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 }
+        { id: 0, flow_id: flowId || 1, step_order: 4, step_name: 'Accountant Review', role_key: 'accountant', label: 'Divisional Accountant', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
+        { id: 0, flow_id: flowId || 1, step_order: 5, step_name: 'CFO Approval', role_key: 'cfo', label: 'Chief Financial Officer', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
+        { id: 0, flow_id: flowId || 1, step_order: 6, step_name: 'CMD Approval', role_key: 'cmd', label: 'Managing Director', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 },
+        { id: 0, flow_id: flowId || 1, step_order: 7, step_name: 'Finance Sanction', role_key: 'finance', label: 'Finance Head', amount_min: 0, amount_max: 9999999999, applies_to: 'BOTH', is_active: 1 }
       ] : [])
     ];
   }
@@ -242,7 +241,8 @@ async function getWorkflowChain(sbu, requestType, amount, userId, isITAsset = tr
       }
       return false;
     }
-    if (s.role_key === 'it_admin' && !isITAsset) {
+    // IT Head (it_admin) is not required — keep only if an existing in-flight request is already at/past it_admin
+    if (s.role_key === 'it_admin') {
       if (requestRecord && (requestRecord.it_approve || requestRecord.active_approver === 'it_admin')) {
         return true;
       }
@@ -256,7 +256,7 @@ async function getWorkflowChain(sbu, requestType, amount, userId, isITAsset = tr
     return Number(amount) >= Number(s.amount_min) && Number(amount) <= Number(s.amount_max);
   });
 
-  // Guarantee IT Reviewer (e.g. Roopsi Kaila, role_id=29) right after Supervisor and before IT Head / Budget Owner for all IT requests
+  // Guarantee IT Reviewer (e.g. Roopsi Kaila, role_id=29) right after Supervisor and before Budget Owner for all IT requests
   if (isITAsset && !filtered.some(s => s.role_key === 'it_reviewer')) {
     const itRevStep = {
       id: 0,
@@ -273,27 +273,6 @@ async function getWorkflowChain(sbu, requestType, amount, userId, isITAsset = tr
     };
     const supIdx = filtered.findIndex(s => s.role_key === 'supervisor');
     filtered.splice(supIdx >= 0 ? supIdx + 1 : 0, 0, itRevStep);
-  }
-
-  // Guarantee IT Head review step right after IT Reviewer (or Supervisor) for all IT requests
-  if (isITAsset && !filtered.some(s => s.role_key === 'it_admin')) {
-    const itStep = {
-      id: 0,
-      flow_id: flowId || 1,
-      step_order: 3,
-      step_name: 'IT Head Review',
-      department: 'All',
-      role_key: 'it_admin',
-      label: 'IT Head',
-      amount_min: 0,
-      amount_max: 9999999999,
-      applies_to: 'BOTH',
-      is_active: 1
-    };
-    const revIdx = filtered.findIndex(s => s.role_key === 'it_reviewer');
-    const supIdx = filtered.findIndex(s => s.role_key === 'supervisor');
-    const insertAt = revIdx >= 0 ? revIdx + 1 : (supIdx >= 0 ? supIdx + 1 : 0);
-    filtered.splice(insertAt, 0, itStep);
   }
 
   // Guarantee Budget Owner step exists as the final approver for OPEX (including IT OPEX)
@@ -2023,8 +2002,12 @@ router.post('/bulk-approve', async (req, res) => {
       const reqSbu = request.target_sbu || empSbuRows[0]?.sbu || 'All';
       const chain = await getWorkflowChain(reqSbu, request.request_type, request.amount_ext_gst || 0, employee?.id, isITAsset, request);
       const currentIndex = chain.findIndex(c => c.role_key === approveLevel);
+      const isOpexBulk = Number(request.budget_type) === 3 || String(request.request_type || '').toUpperCase() === 'OPEX';
       const nextStep = currentIndex >= 0 && currentIndex < chain.length - 1 ? chain[currentIndex + 1] : null;
-      const nextLevel = nextStep ? nextStep.role_key : 'Approved';
+      let nextLevel = nextStep ? nextStep.role_key : 'Approved';
+      if (isOpexBulk && approveLevel === 'budget_owner') {
+        nextLevel = 'Approved';
+      }
 
       let updateFields = `updated_at = NOW()`;
       const updateParams = [];
@@ -2037,7 +2020,7 @@ router.post('/bulk-approve', async (req, res) => {
         'cmd': { approve: 'cmd_approve', date: 'cmd_approve_date', comment: 'cmd_comment' },
         'finance': { approve: 'finance_approve', date: 'finance_approve_date', comment: 'finance_comment' },
         'it_reviewer': { approve: 'it_reviewer_approve', date: 'it_reviewer_approve_date', comment: 'it_reviewer_comment' },
-      'it_admin': { approve: 'it_approve', date: 'it_approve_date', comment: 'it_reviewer_comment' },
+        'it_admin': { approve: 'it_approve', date: 'it_approve_date', comment: 'it_reviewer_comment' },
       };
 
       if (levelMap[approveLevel]) {
@@ -2050,10 +2033,26 @@ router.post('/bulk-approve', async (req, res) => {
       let nextEmpNo = null;
       if (!isFinal) {
         nextEmpNo = await determineSpecificApprover(id, nextLevel);
+      } else {
+        if (!request.sanction_no) {
+          const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+          const [sSeqRows] = await db.query(
+            "SELECT MAX(CAST(SUBSTRING(sanction_no, 8) AS UNSIGNED)) as max_seq FROM capex_request WHERE sanction_no LIKE ?",
+            [`C${ym}%`]
+          );
+          const nextSeq = (Number(sSeqRows[0]?.max_seq) || 0) + 1;
+          const sancNo = `C${ym}${String(nextSeq).padStart(3, '0')}`;
+          updateFields += `, sanction_no = ?`;
+          updateParams.push(sancNo);
+        }
+        if (isOpexBulk) {
+          updateFields += `, asset_generate_status = ?`;
+          updateParams.push('N/A (OPEX)');
+        }
       }
 
       updateFields += `, status = ?, active_approver = ?, active_approver_emp_no = ?`;
-      updateParams.push(isFinal ? 'Approved' : 'Pending', isFinal ? 'Final' : nextLevel, nextEmpNo);
+      updateParams.push(isFinal ? 'Sanction number generated' : 'Pending', isFinal ? 'Final' : nextLevel, nextEmpNo);
       updateParams.push(id);
 
       await db.query(`UPDATE capex_request SET ${updateFields} WHERE id = ?`, updateParams);
