@@ -217,26 +217,35 @@ router.get('/all-requests', async (req, res) => {
     }
 
     const [rows] = await db.query(
-      `SELECT cr.id, cr.capex_no, me.name as requester_name, me.sbu, me.location, me.grade,
-              cr.created_at as requested_date, ag.name as asset_group, at2.asset_name as asset_type,
-              bt.budget_type, cr.sanction_no, cr.asset_name, cr.asset_description,
-              cr.asset_quantity,
+      `SELECT cr.id, cr.capex_no, me.name as requester_name, me.b_func, me.sbu, me.location, me.grade,
+              cr.created_at as requested_date, cr.expected_date, ag.name as asset_group, at2.asset_name as asset_type,
+              bt.budget_type, cr.sanction_no, cr.asset_name, cr.asset_description, cr.asset_justification,
+              cr.asset_quantity, cr.manufacturer, cr.costcentre,
               COALESCE(cr.amount_ext_gst, cr.approve_amount, cr.actual_cost, 0) as amount_ext_gst,
-              cr.approve_amount,
-              cr.status, cr.active_approver as pending_with,
+              cr.approve_amount, cr.actual_cost,
+              cr.status, cr.active_approver as pending_with, cr.active_approver_emp_no as pending_with_employee,
+              ap_emp.name as pending_with_approver_name,
               COALESCE(cr.request_type, CASE WHEN cr.budget_type = 3 THEN 'OPEX' ELSE 'CAPEX' END) as request_type,
               cr.target_sbu, cr.target_location,
               DATEDIFF(COALESCE(cr.finance_approve_date, cr.cmd_approve_date, cr.cfo_approve_date, NOW()), cr.created_at) as aging_days,
               cr.asset_generate_status, cr.asset_no, cr.sap_status,
               cr.supervisor_approve, cr.owner_approve, cr.accountant_approve,
               cr.cfo_approve, cr.cmd_approve, cr.finance_approve,
-              cr.supervisor_comment, cr.budget_owner_comment, cr.failed_txt
+              cr.supervisor_approve_date, cr.owner_approve_date, cr.accountant_approve_date,
+              cr.cfo_approve_date, cr.cmd_approve_date, cr.finance_approve_date,
+              cr.supervisor_comment, cr.budget_owner_comment, cr.accountant_comment,
+              cr.cfo_comment, cr.cmd_comment, cr.finance_comment, cr.it_reviewer_comment,
+              cr.non_budgeted_user_comment, cr.non_budgeted_supervisor_comment,
+              cr.non_budgeted_budgetowner_comment, cr.non_budgeted_accountant_comment, cr.non_budgeted_cfo_comment,
+              cr.failed_txt, rej_emp.name as rejecter_name
        FROM capex_request cr
        LEFT JOIN (
-         SELECT emp_no, MAX(name) as name, MAX(sbu) as sbu, MAX(location) as location, MAX(grade) as grade
+         SELECT emp_no, MAX(name) as name, MAX(b_func) as b_func, MAX(sbu) as sbu, MAX(location) as location, MAX(grade) as grade
          FROM capex_master_employee
          GROUP BY emp_no
        ) me ON me.emp_no = cr.emp_no
+       LEFT JOIN (SELECT emp_no, MAX(name) as name FROM capex_master_employee GROUP BY emp_no) ap_emp ON ap_emp.emp_no = cr.active_approver_emp_no
+       LEFT JOIN (SELECT emp_no, MAX(name) as name FROM capex_master_employee GROUP BY emp_no) rej_emp ON rej_emp.emp_no = cr.rejecter_emp_no
        LEFT JOIN capex_master_asset_type at2 ON at2.id = cr.asset_type
        LEFT JOIN capex_master_asset_group ag ON ag.id = at2.asset_group
        LEFT JOIN capex_budget_type bt ON bt.id = cr.budget_type
