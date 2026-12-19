@@ -887,7 +887,7 @@ router.get('/:id', async (req, res) => {
     if (userRolesLower.includes('finance_admin') && !userRolesLower.includes('finance')) userRolesLower.push('finance');
     const approverRoles = userRolesLower.filter(r => GLOBAL_APPROVER_ROLES.includes(r));
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
-    const isFinanceAdminAtFinanceStep = userRolesLower.includes('finance_admin') && String(request.active_approver || '').toLowerCase() === 'finance';
+    const isFinanceAdminAtFinanceStep = userRolesLower.includes('finance_admin') && ['finance', 'finance_admin'].includes(String(request.active_approver || '').toLowerCase());
     const isApprover = isFinanceAdminAtFinanceStep
       || (hasAssignedApprover && String(request.active_approver_emp_no) === empNo)
       || (!hasAssignedApprover && approverRoles.includes(String(request.active_approver || '').toLowerCase()));
@@ -1481,7 +1481,7 @@ router.post('/:id/approve', async (req, res) => {
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
     const isDesignatedEmp = hasAssignedApprover && String(request.active_approver_emp_no) === String(req.user.emp_no);
     const isRoleMatch = userRolesLower.includes(String(request.active_approver || '').toLowerCase());
-    const isFinanceAdminAtFinanceStep = userRolesLower.includes('finance_admin') && String(request.active_approver || '').toLowerCase() === 'finance';
+    const isFinanceAdminAtFinanceStep = userRolesLower.includes('finance_admin') && ['finance', 'finance_admin'].includes(String(request.active_approver || '').toLowerCase());
     const isAuthorized = isAdmin || isFinanceAdminAtFinanceStep || (hasAssignedApprover ? isDesignatedEmp : isRoleMatch);
 
     if (!isAuthorized) {
@@ -1544,7 +1544,7 @@ router.post('/:id/approve', async (req, res) => {
 
     let effectiveAllocationId = request.budget_allocation_id || null;
 
-    if (approveLevel === 'finance') {
+    if (['finance', 'finance_admin'].includes(String(approveLevel || '').toLowerCase())) {
        const newBudgetType = req.body.budget_type ?? req.body.budget_type_id;
        if (newBudgetType) {
          updateFields.push(`budget_type = ?`);
@@ -1675,7 +1675,7 @@ router.post('/:id/approve', async (req, res) => {
     await connection.query(`UPDATE capex_request SET ${updateFields.join(', ')} WHERE id = ?`, updateParams);
 
     // BUG-05: Budget consumption (supports asset/allocation switch at Finance step)
-    if (approveLevel === 'finance') {
+    if (['finance', 'finance_admin'].includes(String(approveLevel || '').toLowerCase())) {
        const amt = Number(request.amount_ext_gst || 0);
        if (amt > 0) {
          const oldAllocId = request.budget_allocation_id || null;
@@ -1773,7 +1773,7 @@ router.patch('/:id', async (req, res) => {
     const isAdmin = ['admin', 'superadmin', 'super_admin'].includes(req.user.user_type) || req.user.roles?.some(r => ['admin', 'superadmin', 'super_admin'].includes(r));
     const userRoles = [req.user.user_type, ...(req.user.roles || [])].filter(Boolean).map(r => String(r).toLowerCase());
     const isFinance = userRoles.includes('finance_admin');
-    const isFinanceStep = request.active_approver === 'finance';
+    const isFinanceStep = ['finance', 'finance_admin'].includes(String(request.active_approver || '').toLowerCase());
 
     if (!isAdmin && !(isFinance && isFinanceStep)) {
       return res.status(403).json({ success: false, message: 'Forbidden: You do not have permission to update this request' });
@@ -1927,7 +1927,7 @@ router.post('/:id/reject', async (req, res) => {
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
     const isDesignatedEmp = hasAssignedApprover && String(request.active_approver_emp_no) === String(req.user.emp_no);
     const isRoleMatch = userRolesLower.includes(String(request.active_approver || '').toLowerCase());
-    const isFinanceAdminAtFinanceStep = userRolesLower.includes('finance_admin') && String(request.active_approver || '').toLowerCase() === 'finance';
+    const isFinanceAdminAtFinanceStep = userRolesLower.includes('finance_admin') && ['finance', 'finance_admin'].includes(String(request.active_approver || '').toLowerCase());
     const isAuthorized = isAdmin || isFinanceAdminAtFinanceStep || (hasAssignedApprover ? isDesignatedEmp : isRoleMatch);
 
     if (!isAuthorized) {
