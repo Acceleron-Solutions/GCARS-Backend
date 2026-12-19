@@ -960,6 +960,7 @@ router.get('/:id', async (req, res) => {
        const role = step.role_key;
        let status = 'Pending';
        let actorName = null;
+       let trackCreatedAt = null;
        const fields = fieldMap[role];
 
        if (fields) {
@@ -977,10 +978,11 @@ router.get('/:id', async (req, res) => {
           }
        } else if (status === 'Approved' || status === 'Rejected') {
           const [tracks] = await db.query(
-            "SELECT comment FROM capex_request_track WHERE capex_request_id = ? AND (comment LIKE ? OR comment LIKE ?) ORDER BY created_at DESC LIMIT 1",
+            "SELECT comment, created_at FROM capex_request_track WHERE capex_request_id = ? AND (comment LIKE ? OR comment LIKE ?) ORDER BY created_at DESC LIMIT 1",
             [request.id, `%by % level ${role}%`, `%by % at level ${role}%`]
           );
           if (tracks.length > 0) {
+             trackCreatedAt = tracks[0].created_at || null;
              const match = (tracks[0].comment || '').match(/(?:by|Rejected by) (.*?) (?:at|at level|level)/);
              if (match) {
                 actorName = match[1];
@@ -1005,12 +1007,16 @@ router.get('/:id', async (req, res) => {
           }
        }
 
+       const actionDate = (fields ? request[fields.date] : null)
+         || trackCreatedAt
+         || (status === 'Current' ? (request.updated_at || request.created_at || null) : null);
+
        return { 
          ...step, 
          actual_status: status, 
          actor_name: actorName, 
          friendly_label: ROLE_NAMES[role] || step.label,
-         action_date: fields ? request[fields.date] : null,
+         action_date: actionDate,
          comment: fields ? request[fields.comment] : null
        };
     }));
