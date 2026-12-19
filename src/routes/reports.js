@@ -58,7 +58,7 @@ router.get('/dashboard-summary', async (req, res) => {
     const year = req.query.year ? Number(req.query.year) : activeYear;
 
     // Determine if the caller has organization-wide report access (Admin / Finance / CFO / CMD / Report Viewer)
-    const ORG_REPORT_ROLES = ['admin', 'superadmin', 'super_admin', 'finance', 'finance_admin', 'cfo', 'cmd', 'accountant', 'report_view'];
+    const ORG_REPORT_ROLES = ['admin', 'superadmin', 'super_admin', 'finance', 'finance_admin', 'cfo', 'cmd', 'report_view'];
     const isAdmin = ORG_REPORT_ROLES.includes(req.user?.user_type) ||
                     req.user?.roles?.some(r => ORG_REPORT_ROLES.includes(r));
     const empNo   = req.user?.emp_no || '';
@@ -161,11 +161,11 @@ router.get('/all-requests', async (req, res) => {
     // Non-privileged scope: requester, active approver (strict emp_no match; workflow-role match only if unassigned), or prior track participant
     if (!canViewAll) {
       const empNo = req.user?.emp_no && String(req.user.emp_no).trim() !== '' ? String(req.user.emp_no).trim() : '__NONE__';
-      const WORKFLOW_APPROVER_ROLES = ['supervisor', 'it_reviewer', 'it_admin', 'it_head', 'budget_owner', 'accountant', 'business_head', 'cfo', 'ceo', 'cmd', 'finance', 'finance_admin', 'bulk_approver', 'ps_user'];
+      const GLOBAL_APPROVER_ROLES = ['it_reviewer', 'it_admin', 'it_head', 'cfo', 'ceo', 'cmd', 'finance', 'finance_admin', 'bulk_approver', 'ps_user'];
       const userRoles = [req.user?.user_type, ...(req.user?.roles || [])]
         .filter(Boolean)
         .map(r => String(r).toLowerCase())
-        .filter(r => WORKFLOW_APPROVER_ROLES.includes(r));
+        .filter(r => GLOBAL_APPROVER_ROLES.includes(r));
       where += ` AND (
         cr.emp_no = ?
         OR cr.active_approver_emp_no = ?

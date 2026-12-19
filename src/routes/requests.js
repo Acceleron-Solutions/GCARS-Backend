@@ -529,6 +529,9 @@ router.get('/', async (req, res) => {
 
     // Apply view filters (strict scoping: general users without approver roles ONLY see their own requests & their approvals)
     const WORKFLOW_APPROVER_ROLES = ['supervisor', 'it_reviewer', 'it_admin', 'it_head', 'budget_owner', 'accountant', 'business_head', 'cfo', 'ceo', 'cmd', 'finance', 'finance_admin', 'bulk_approver', 'ps_user'];
+    // Only org-wide singleton approver roles may match unassigned (active_approver_emp_no IS NULL) rows;
+    // scoped roles (supervisor, budget_owner, accountant, business_head) must match strictly by active_approver_emp_no
+    const GLOBAL_APPROVER_ROLES = ['it_reviewer', 'it_admin', 'it_head', 'cfo', 'ceo', 'cmd', 'finance', 'finance_admin', 'bulk_approver', 'ps_user'];
     const userRolesLower = [req.user.user_type, ...(req.user.roles || [])]
       .filter(Boolean)
       .map(r => String(r).toLowerCase());
@@ -538,7 +541,7 @@ router.get('/', async (req, res) => {
     if (userRolesLower.includes('finance_admin') && !userRolesLower.includes('finance')) {
       userRolesLower.push('finance');
     }
-    const approverRoles = userRolesLower.filter(r => WORKFLOW_APPROVER_ROLES.includes(r));
+    const approverRoles = userRolesLower.filter(r => GLOBAL_APPROVER_ROLES.includes(r));
 
     if (view === 'my_requests') {
       where += ` AND cr.emp_no = ?`;
@@ -878,11 +881,11 @@ router.get('/:id', async (req, res) => {
       || req.user.roles?.some(r => ORG_VIEW_ROLES.includes(String(r).toLowerCase()));
     const empNo = req.user.emp_no && String(req.user.emp_no).trim() !== '' ? String(req.user.emp_no).trim() : '__NO_EMP__';
     const isOwner = String(request.emp_no) === empNo;
-    const WORKFLOW_APPROVER_ROLES = ['supervisor', 'it_reviewer', 'it_admin', 'it_head', 'budget_owner', 'accountant', 'business_head', 'cfo', 'ceo', 'cmd', 'finance', 'finance_admin', 'bulk_approver', 'ps_user'];
+    const GLOBAL_APPROVER_ROLES = ['it_reviewer', 'it_admin', 'it_head', 'cfo', 'ceo', 'cmd', 'finance', 'finance_admin', 'bulk_approver', 'ps_user'];
     const userRolesLower = [req.user.user_type, ...(req.user.roles || [])].filter(Boolean).map(r => String(r).toLowerCase());
     if (userRolesLower.includes('it_head') && !userRolesLower.includes('it_admin')) userRolesLower.push('it_admin');
     if (userRolesLower.includes('finance_admin') && !userRolesLower.includes('finance')) userRolesLower.push('finance');
-    const approverRoles = userRolesLower.filter(r => WORKFLOW_APPROVER_ROLES.includes(r));
+    const approverRoles = userRolesLower.filter(r => GLOBAL_APPROVER_ROLES.includes(r));
     const hasAssignedApprover = request.active_approver_emp_no && String(request.active_approver_emp_no).trim() !== '';
     const isFinanceAdminAtFinanceStep = userRolesLower.includes('finance_admin') && String(request.active_approver || '').toLowerCase() === 'finance';
     const isApprover = isFinanceAdminAtFinanceStep
@@ -978,7 +981,7 @@ router.get('/:id', async (req, res) => {
             [request.id, `%by % level ${role}%`, `%by % at level ${role}%`]
           );
           if (tracks.length > 0) {
-             const match = tracks[0].comment.match(/(?:by|Rejected by) (.*?) (?:at|at level|level)/);
+             const match = (tracks[0].comment || '').match(/(?:by|Rejected by) (.*?) (?:at|at level|level)/);
              if (match) {
                 actorName = match[1];
                 // If the extracted name looks like an employee number, try to resolve the actual name

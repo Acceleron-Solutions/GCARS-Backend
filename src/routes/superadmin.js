@@ -777,7 +777,7 @@ router.post('/budget-entities', financeHeadOnly, async (req, res) => {
     }
 
     const [dup] = await db.query(
-      `SELECT id FROM capex_budget_entity
+      `SELECT id, entity_name FROM capex_budget_entity
        WHERE COALESCE(sbu_id, 0) = COALESCE(?, 0)
          AND COALESCE(b_fun_id, 0) = COALESCE(?, 0)
          AND COALESCE(loc_id, 0) = COALESCE(?, 0)
@@ -798,6 +798,36 @@ router.post('/budget-entities', financeHeadOnly, async (req, res) => {
         id: dup[0].id,
         entity_name,
         message: 'Similar budget entity already exists — updated existing entity!',
+      });
+    }
+
+    // Check if a broader entity already exists covering All SBUs / All Locations / All Broad Functions
+    const [broader] = await db.query(
+      `SELECT id, entity_name, sbu_id, b_fun_id, loc_id FROM capex_budget_entity
+       WHERE status != 'Delete'
+         AND (COALESCE(sbu_id, 0) = 0 OR COALESCE(sbu_id, 0) = COALESCE(?, 0))
+         AND (COALESCE(b_fun_id, 0) = 0 OR COALESCE(b_fun_id, 0) = COALESCE(?, 0))
+         AND (COALESCE(loc_id, 0) = 0 OR COALESCE(loc_id, 0) = COALESCE(?, 0))
+       ORDER BY (COALESCE(sbu_id, 0) = COALESCE(?, 0)) DESC,
+                (COALESCE(b_fun_id, 0) = COALESCE(?, 0)) DESC,
+                (COALESCE(loc_id, 0) = COALESCE(?, 0)) DESC,
+                id DESC
+       LIMIT 1`,
+      [sbu_id, b_fun_id, loc_id, sbu_id, b_fun_id, loc_id]
+    );
+    if (broader.length > 0) {
+      await db.query(
+        `UPDATE capex_budget_entity
+         SET status = 'Active', created_by = ?, updated_at = NOW()
+         WHERE id = ?`,
+        [req.user?.id || null, broader[0].id]
+      );
+      return res.json({
+        success: true,
+        updated: true,
+        id: broader[0].id,
+        entity_name: broader[0].entity_name,
+        message: `Similar budget entity (${broader[0].entity_name}) already exists for All SBUs/Locations — updated existing entity!`,
       });
     }
 
