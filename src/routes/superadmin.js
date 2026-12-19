@@ -286,7 +286,7 @@ router.get('/dashboard', cfoOrAdmin, async (req, res) => {
 // GET /api/superadmin/allocations - list allocations with pagination/filters
 router.get('/allocations', financeHeadOnly, async (req, res) => {
   try {
-    const { year, page = 1, limit = 50, search = '', asset_group, budget_type, budget_entity } = req.query;
+    const { year, page = 1, limit = 50, search = '', asset_group, budget_type, budget_entity, status } = req.query;
     const offset = (Number(page) - 1) * Number(limit);
     
     let baseQ = `FROM capex_allocation ca
@@ -301,6 +301,7 @@ router.get('/allocations', financeHeadOnly, async (req, res) => {
     if (budget_entity) { baseQ += ' AND ca.budget_entity = ?'; params.push(budget_entity); }
     if (asset_group) { baseQ += ' AND ca.asset_group = ?'; params.push(asset_group); }
     if (budget_type) { baseQ += ' AND ca.budget_type = ?'; params.push(budget_type); }
+    if (status && ['Active', 'Inactive'].includes(status)) { baseQ += ' AND ca.status = ?'; params.push(status); }
     if (search) {
       baseQ += ' AND (be.entity_name LIKE ? OR at2.asset_name LIKE ? OR ag.name LIKE ? OR ca.description LIKE ?)';
       const s = `%${search}%`;
@@ -760,12 +761,13 @@ router.get('/budget-entities', cfoOrAdmin, async (req, res) => {
   }
 });
 
-// POST /api/superadmin/budget-entities - create or update matching Budget Entity (Finance Head only)
+// POST /api/superadmin/budget-entities - create Budget Entity with Active/Inactive conflict check (Finance Head only)
 router.post('/budget-entities', financeHeadOnly, async (req, res) => {
   try {
     const sbu_id = req.body.sbu_id ? Number(req.body.sbu_id) : null;
     const b_fun_id = req.body.b_fun_id ? Number(req.body.b_fun_id) : null;
     const loc_id = req.body.loc_id ? Number(req.body.loc_id) : null;
+    const force_create = Boolean(req.body.force_create);
     let entity_name = (req.body.entity_name || '').trim();
 
     if (!entity_name) {
@@ -776,59 +778,40 @@ router.post('/budget-entities', financeHeadOnly, async (req, res) => {
       entity_name = parts.length ? parts.join('-') : 'ALL-ALL-ALL';
     }
 
-    const [dup] = await db.query(
-      `SELECT id, entity_name FROM capex_budget_entity
-       WHERE COALESCE(sbu_id, 0) = COALESCE(?, 0)
-         AND COALESCE(b_fun_id, 0) = COALESCE(?, 0)
-         AND COALESCE(loc_id, 0) = COALESCE(?, 0)
-         AND status != 'Delete'
-       LIMIT 1`,
-      [sbu_id, b_fun_id, loc_id]
-    );
-    if (dup.length > 0) {
-      await db.query(
-        `UPDATE capex_budget_entity
-         SET entity_name = ?, sbu_id = ?, b_fun_id = ?, loc_id = ?, status = 'Active', created_by = ?, updated_at = NOW()
-         WHERE id = ?`,
-        [entity_name, sbu_id, b_fun_id, loc_id, req.user?.id || null, dup[0].id]
-      );
-      return res.json({
-        success: true,
-        updated: true,
-        id: dup[0].id,
-        entity_name,
-        message: 'Similar budget entity already exists — updated existing entity!',
-      });
-    }
-
-    // Check if a broader entity already exists covering All SBUs / All Locations / All Broad Functions
-    const [broader] = await db.query(
-      `SELECT id, entity_name, sbu_id, b_fun_id, loc_id FROM capex_budget_entity
+    // Check exact match or broader All-SBU / All-Location match (both Active and Inactive)
+    const [matches] = await db.query(
+      `SELECT id, entity_name, sbu_id, b_fun_id, loc_id, status
+       FROM capex_budget_entity
        WHERE status != 'Delete'
          AND (COALESCE(sbu_id, 0) = 0 OR COALESCE(sbu_id, 0) = COALESCE(?, 0))
          AND (COALESCE(b_fun_id, 0) = 0 OR COALESCE(b_fun_id, 0) = COALESCE(?, 0))
          AND (COALESCE(loc_id, 0) = 0 OR COALESCE(loc_id, 0) = COALESCE(?, 0))
-       ORDER BY (COALESCE(sbu_id, 0) = COALESCE(?, 0)) DESC,
-                (COALESCE(b_fun_id, 0) = COALESCE(?, 0)) DESC,
-                (COALESCE(loc_id, 0) = COALESCE(?, 0)) DESC,
-                id DESC
+       ORDER BY
+         (COALESCE(sbu_id, 0) = COALESCE(?, 0) AND COALESCE(b_fun_id, 0) = COALESCE(?, 0) AND COALESCE(loc_id, 0) = COALESCE(?, 0)) DESC,
+         (status = 'Active') DESC,
+         id DESC
        LIMIT 1`,
       [sbu_id, b_fun_id, loc_id, sbu_id, b_fun_id, loc_id]
     );
-    if (broader.length > 0) {
-      await db.query(
-        `UPDATE capex_budget_entity
-         SET status = 'Active', created_by = ?, updated_at = NOW()
-         WHERE id = ?`,
-        [req.user?.id || null, broader[0].id]
-      );
-      return res.json({
-        success: true,
-        updated: true,
-        id: broader[0].id,
-        entity_name: broader[0].entity_name,
-        message: `Similar budget entity (${broader[0].entity_name}) already exists for All SBUs/Locations — updated existing entity!`,
-      });
+
+    if (matches.length > 0) {
+      const match = matches[0];
+      if (match.status === 'Active') {
+        return res.status(409).json({
+          success: false,
+          conflict: 'ACTIVE',
+          existing: match,
+          message: `Budget Entity "${match.entity_name}" already exists and is Active. Cannot create duplicate.`,
+        });
+      }
+      if (match.status === 'Inactive' && !force_create) {
+        return res.status(409).json({
+          success: false,
+          conflict: 'INACTIVE',
+          existing: match,
+          message: `Budget Entity "${match.entity_name}" already exists and is Inactive. Activate it or create new.`,
+        });
+      }
     }
 
     const [resIns] = await db.query(
