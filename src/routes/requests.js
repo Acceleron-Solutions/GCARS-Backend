@@ -1628,14 +1628,16 @@ router.post('/:id/approve', async (req, res) => {
     }
 
     const isFinal = nextLevel === 'Approved';
+    const isITOpexFinal = isFinal && isITAsset && isOpexReq;
     let nextEmpNo = null;
 
     if (!isFinal) {
       nextEmpNo = await determineSpecificApprover(request.id, nextLevel);
     } else {
-      // Generate Sanction Number (legacy format CYYYYMMNNN) if not already assigned above
+      // IT OPEX ends at Budget Owner and does NOT generate a Sanction Number.
+      // CAPEX (at Finance) and Non-IT OPEX generate Sanction Number (legacy format CYYYYMMNNN).
       const alreadyHasSanction = updateFields.some(f => f.startsWith('sanction_no'));
-      if (!alreadyHasSanction && !request.sanction_no) {
+      if (!isITOpexFinal && !alreadyHasSanction && !request.sanction_no) {
         const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
         const [sSeqRows] = await connection.query(
           "SELECT MAX(CAST(SUBSTRING(sanction_no, 8) AS UNSIGNED)) as max_seq FROM capex_request WHERE sanction_no LIKE ?",
@@ -1653,7 +1655,8 @@ router.post('/:id/approve', async (req, res) => {
     }
 
     updateFields.push(`status = ?`, `active_approver = ?`, `active_approver_emp_no = ?`);
-    updateParams.push(isFinal ? 'Sanction number generated' : 'Pending', isFinal ? 'Final' : nextLevel, nextEmpNo);
+    const finalStatus = isITOpexFinal ? 'Approved' : 'Sanction number generated';
+    updateParams.push(isFinal ? finalStatus : 'Pending', isFinal ? 'Final' : nextLevel, nextEmpNo);
     updateParams.push(req.params.id);
 
     await connection.query(`UPDATE capex_request SET ${updateFields.join(', ')} WHERE id = ?`, updateParams);
@@ -1721,8 +1724,8 @@ router.post('/:id/approve', async (req, res) => {
     await connection.commit();
     connection.release();
 
-    if (isFinal) {
-       // TRIGGER SAP INTEGRATION PACKET GENERATION
+    if (isFinal && !isOpexReq) {
+       // TRIGGER SAP INTEGRATION PACKET GENERATION (CAPEX only)
        try {
          await generateSAPAssetPacket(request.id);
        } catch (sapErr) {
@@ -1734,7 +1737,7 @@ router.post('/:id/approve', async (req, res) => {
       success: true,
       next_level: isFinal ? 'Final' : nextLevel,
       message: isFinal
-        ? 'Request approved — Sanction number generated'
+        ? (isITOpexFinal ? 'IT OPEX request approved' : 'Request approved — Sanction number generated')
         : `Approved at ${approveLevel} level — moved to ${nextLevel}`
     });
   } catch (err) {
@@ -2030,11 +2033,12 @@ router.post('/bulk-approve', async (req, res) => {
       }
 
       const isFinal = nextLevel === 'Approved';
+      const isITOpexBulkFinal = isFinal && isITAsset && isOpexBulk;
       let nextEmpNo = null;
       if (!isFinal) {
         nextEmpNo = await determineSpecificApprover(id, nextLevel);
       } else {
-        if (!request.sanction_no) {
+        if (!isITOpexBulkFinal && !request.sanction_no) {
           const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
           const [sSeqRows] = await db.query(
             "SELECT MAX(CAST(SUBSTRING(sanction_no, 8) AS UNSIGNED)) as max_seq FROM capex_request WHERE sanction_no LIKE ?",
@@ -2052,7 +2056,8 @@ router.post('/bulk-approve', async (req, res) => {
       }
 
       updateFields += `, status = ?, active_approver = ?, active_approver_emp_no = ?`;
-      updateParams.push(isFinal ? 'Sanction number generated' : 'Pending', isFinal ? 'Final' : nextLevel, nextEmpNo);
+      const bulkFinalStatus = isITOpexBulkFinal ? 'Approved' : 'Sanction number generated';
+      updateParams.push(isFinal ? bulkFinalStatus : 'Pending', isFinal ? 'Final' : nextLevel, nextEmpNo);
       updateParams.push(id);
 
       await db.query(`UPDATE capex_request SET ${updateFields} WHERE id = ?`, updateParams);
@@ -2062,7 +2067,7 @@ router.post('/bulk-approve', async (req, res) => {
         [id, req.user.emp_no, `Bulk approved by ${req.user.username} at level ${approveLevel}. ${comment}`]
       );
 
-      if (isFinal) {
+      if (isFinal && !isOpexBulk) {
          try { await generateSAPAssetPacket(id); } catch (e) { console.error('SAP Error:', e); }
       }
     }
