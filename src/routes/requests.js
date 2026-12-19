@@ -1060,6 +1060,7 @@ router.get('/:id', async (req, res) => {
       availableBudgetInfo = {
         allocation_id: request.budget_allocation_id,
         entity_name: request.budget_entity_name || 'Assigned Budget Allocation',
+        asset_type_name: request.alloc_asset_type_name || request.asset_type_name || null,
         year: request.allocation_year || new Date(request.created_at || Date.now()).getFullYear(),
         budgeted_amount: budgeted,
         committed_amount: committed,
@@ -1084,14 +1085,13 @@ router.get('/:id', async (req, res) => {
            AND (be.sbu_id IS NULL OR be.sbu_id = '' OR be.sbu_id = '0' OR FIND_IN_SET(?, REPLACE(be.sbu_id, ' ', '')) > 0)
            AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0)
            AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)
-           AND (ca.asset_type = ? OR ca.asset_type IS NULL)
-         ORDER BY (ca.asset_type = ?) DESC,
-                  (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
+           AND ca.asset_type = ?
+         ORDER BY (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
                   (be.b_fun_id IS NOT NULL AND be.b_fun_id != '' AND be.b_fun_id != '0') DESC,
                   (be.sbu_id IS NOT NULL AND be.sbu_id != '' AND be.sbu_id != '0') DESC,
                   ca.id DESC
          LIMIT 1`,
-        [reqYear, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), request.asset_type || null, request.asset_type || 0]
+        [reqYear, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), request.asset_type || 0]
       );
       if (fallbackAllocs.length > 0) {
         const fa = fallbackAllocs[0];
@@ -1100,8 +1100,8 @@ router.get('/:id', async (req, res) => {
         const consumed = Number(fa.budget_amount_consumed || 0);
         availableBudgetInfo = {
           allocation_id: fa.id,
-          entity_name: fa.entity_name || 'Department Budget Pool',
-          asset_type_name: fa.alloc_asset_type_name || 'All Assets',
+          entity_name: fa.entity_name || 'Department Budget',
+          asset_type_name: fa.alloc_asset_type_name || request.asset_type_name || 'Asset',
           year: fa.year,
           budgeted_amount: budgeted,
           committed_amount: committed,
@@ -1109,6 +1109,58 @@ router.get('/:id', async (req, res) => {
           available_amount: budgeted - committed - consumed,
           is_fallback: true
         };
+      }
+    }
+
+    // Attach individual asset budget info to each multi-asset item
+    if (items.length > 0 && request.request_type !== 'OPEX' && Number(request.budget_type) !== 3) {
+      const effSbuId = request.is_loc_request === 'Y' ? (request.loc_sbu || request.sbu_id) : request.sbu_id;
+      const effBfunId = request.is_loc_request === 'Y' ? (request.lcc_bfn || request.requester_bfun_id) : request.requester_bfun_id;
+      const effLocId = request.is_loc_request === 'Y' ? (request.loc_location_id || request.requester_location_id) : request.requester_location_id;
+      const reqYear = new Date(request.created_at || Date.now()).getFullYear();
+
+      for (const item of items) {
+        if (!item.asset_type) {
+          item.available_budget_info = null;
+          continue;
+        }
+        const [itemAllocs] = await db.query(
+          `SELECT ca.id, ca.budgeted_amount, ca.committed_amount, ca.budget_amount_consumed, ca.year,
+                  be.entity_name, at2.asset_name as alloc_asset_type_name
+           FROM capex_allocation ca
+           JOIN capex_budget_entity be ON be.id = ca.budget_entity
+           LEFT JOIN capex_master_asset_type at2 ON at2.id = ca.asset_type
+           WHERE ca.status = 'Active'
+             AND ca.year = ?
+             AND (be.sbu_id IS NULL OR be.sbu_id = '' OR be.sbu_id = '0' OR FIND_IN_SET(?, REPLACE(be.sbu_id, ' ', '')) > 0)
+             AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0)
+             AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)
+             AND ca.asset_type = ?
+           ORDER BY (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
+                    (be.b_fun_id IS NOT NULL AND be.b_fun_id != '' AND be.b_fun_id != '0') DESC,
+                    (be.sbu_id IS NOT NULL AND be.sbu_id != '' AND be.sbu_id != '0') DESC,
+                    ca.id DESC
+           LIMIT 1`,
+          [reqYear, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), item.asset_type]
+        );
+        if (itemAllocs.length > 0) {
+          const ia = itemAllocs[0];
+          const budgeted = Number(ia.budgeted_amount || 0);
+          const committed = Number(ia.committed_amount || 0);
+          const consumed = Number(ia.budget_amount_consumed || 0);
+          item.available_budget_info = {
+            allocation_id: ia.id,
+            entity_name: ia.entity_name || 'Department Budget',
+            asset_type_name: ia.alloc_asset_type_name || item.asset_type_name || 'Asset',
+            year: ia.year,
+            budgeted_amount: budgeted,
+            committed_amount: committed,
+            consumed_amount: consumed,
+            available_amount: budgeted - committed - consumed,
+          };
+        } else {
+          item.available_budget_info = null;
+        }
       }
     }
 
