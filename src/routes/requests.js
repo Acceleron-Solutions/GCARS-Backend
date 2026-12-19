@@ -1410,7 +1410,7 @@ router.post('/', (req, res, next) => {
     }
 
     if (final_budget_allocation_id && !isOpexRequest) {
-       await db.query('UPDATE capex_allocation SET committed_amount = committed_amount + ? WHERE id = ?', [amountVal, final_budget_allocation_id]);
+       await db.query('UPDATE capex_allocation SET committed_amount = COALESCE(committed_amount, 0) + ? WHERE id = ?', [amountVal, final_budget_allocation_id]);
     }
 
     // Log track
@@ -1934,7 +1934,7 @@ router.post('/:id/reject', async (req, res) => {
 
     // BUG-05: Budget reversal
     if (request.budget_allocation_id) {
-       await connection.query('UPDATE capex_allocation SET committed_amount = GREATEST(committed_amount - ?, 0) WHERE id = ?', [request.amount_ext_gst, request.budget_allocation_id]);
+       await connection.query('UPDATE capex_allocation SET committed_amount = GREATEST(COALESCE(committed_amount, 0) - ?, 0) WHERE id = ?', [request.amount_ext_gst, request.budget_allocation_id]);
     }
 
     await connection.query(
@@ -2129,7 +2129,7 @@ router.delete('/:id', async (req, res) => {
 
     // Add budget back if it hasn't been added back already (i.e. if it was rejected, it was already added back)
     if (request.status !== 'Rejected' && request.budget_allocation_id) {
-       await connection.query('UPDATE capex_allocation SET committed_amount = GREATEST(committed_amount - ?, 0) WHERE id = ?', [request.amount_ext_gst, request.budget_allocation_id]);
+       await connection.query('UPDATE capex_allocation SET committed_amount = GREATEST(COALESCE(committed_amount, 0) - ?, 0) WHERE id = ?', [request.amount_ext_gst, request.budget_allocation_id]);
     }
 
     await connection.query('DELETE FROM capex_request WHERE id = ?', [req.params.id]);
