@@ -289,7 +289,7 @@ router.get('/allocations', async (req, res) => {
 
     // Optional hard filters
     if (budget_entity) { q += ' AND ca.budget_entity = ?'; params.push(budget_entity); }
-    if (asset_type)    { q += ' AND (ca.asset_type = ? OR ca.asset_type IS NULL)'; params.push(asset_type); }
+    if (asset_type)    { q += ' AND ca.asset_type = ?'; params.push(asset_type); }
     if (budget_type)   { q += ' AND ca.budget_type = ?';   params.push(budget_type); }
 
     if (loc_sbu || loc_bfn || loc_id) {

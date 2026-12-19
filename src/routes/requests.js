@@ -764,14 +764,13 @@ async function resolveAssetBudgetCheck(conn, request, assetTypeId, budgetTypeVal
        AND (be.sbu_id IS NULL OR be.sbu_id = '' OR be.sbu_id = '0' OR FIND_IN_SET(?, REPLACE(be.sbu_id, ' ', '')) > 0)
        AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0)
        AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)
-       AND (ca.asset_type = ? OR ca.asset_type IS NULL)
-     ORDER BY (ca.asset_type = ?) DESC,
-              (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
+       AND ca.asset_type = ?
+     ORDER BY (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
               (be.b_fun_id IS NOT NULL AND be.b_fun_id != '' AND be.b_fun_id != '0') DESC,
               (be.sbu_id IS NOT NULL AND be.sbu_id != '' AND be.sbu_id != '0') DESC,
               ca.id DESC
      LIMIT 1`,
-    [activeYear, effectiveBt, effectiveBt, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), assetTypeId, assetTypeId]
+    [activeYear, effectiveBt, effectiveBt, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), assetTypeId]
   );
 
   if (!allocRows.length) {
@@ -838,10 +837,11 @@ router.get('/:id', async (req, res) => {
         `SELECT cr.*, u.id as requester_id, me.name as requester_name, me.grade, me.sbu, me.b_func, me.sbu_id,
                me.b_func_id as requester_bfun_id, me.location_id as requester_location_id,
                me.location, me.desg, me.email as requester_email,
-               ag.name as asset_group_name, at2.asset_name as asset_type_display,
+               ag.name as asset_group_name, at2.asset_name as asset_type_display, at2.asset_name as asset_type_name,
                at2.asset_group as asset_group_id,
                bt.budget_type as budget_type_name,
                al.budgeted_amount, al.budget_amount_consumed, al.committed_amount, al.year as allocation_year,
+               al.asset_type as alloc_asset_type, al_at.asset_name as alloc_asset_type_name,
                be.entity_name as budget_entity_name,
                lsbu.sbu_name as loc_sbu_name,
                lbf.b_func as loc_bfun_name,
@@ -854,6 +854,7 @@ router.get('/:id', async (req, res) => {
         LEFT JOIN capex_master_asset_group ag ON ag.id = at2.asset_group
         LEFT JOIN capex_budget_type bt ON bt.id = cr.budget_type
         LEFT JOIN capex_allocation al ON al.id = cr.budget_allocation_id
+        LEFT JOIN capex_master_asset_type al_at ON al_at.id = al.asset_type
         LEFT JOIN capex_budget_entity be ON be.id = al.budget_entity
         LEFT JOIN capex_master_sbu_master lsbu ON lsbu.id = cr.loc_sbu AND cr.is_loc_request = 'Y'
         LEFT JOIN capex_master_broad_function lbf ON lbf.id = cr.lcc_bfn AND cr.is_loc_request = 'Y'
@@ -1051,16 +1052,22 @@ router.get('/:id', async (req, res) => {
       request.asset_name = items.map(i => i.asset_name || i.asset_type_name).filter(Boolean).join(', ');
     }
 
-    // Compute Available Budget for this asset (use linked allocation, or fallback to active matching allocation)
+    // Compute Available Budget strictly for this request's Asset Type
     let availableBudgetInfo = null;
-    if (request.budgeted_amount !== null && request.budgeted_amount !== undefined) {
+    const hasExactLinkedAlloc = (
+      request.budgeted_amount !== null
+      && request.budgeted_amount !== undefined
+      && request.asset_type
+      && Number(request.alloc_asset_type) === Number(request.asset_type)
+    );
+    if (hasExactLinkedAlloc) {
       const budgeted = Number(request.budgeted_amount || 0);
       const committed = Number(request.committed_amount || 0);
       const consumed = Number(request.budget_amount_consumed || 0);
       availableBudgetInfo = {
         allocation_id: request.budget_allocation_id,
         entity_name: request.budget_entity_name || 'Assigned Budget Allocation',
-        asset_type_name: request.alloc_asset_type_name || request.asset_type_name || null,
+        asset_type_name: request.alloc_asset_type_name || request.asset_type_name || request.asset_type_display || null,
         year: request.allocation_year || new Date(request.created_at || Date.now()).getFullYear(),
         budgeted_amount: budgeted,
         committed_amount: committed,
@@ -1068,7 +1075,7 @@ router.get('/:id', async (req, res) => {
         available_amount: budgeted - committed - consumed,
         is_fallback: false
       };
-    } else {
+    } else if (request.asset_type) {
       const effSbuId = request.is_loc_request === 'Y' ? (request.loc_sbu || request.sbu_id) : request.sbu_id;
       const effBfunId = request.is_loc_request === 'Y' ? (request.lcc_bfn || request.requester_bfun_id) : request.requester_bfun_id;
       const effLocId = request.is_loc_request === 'Y' ? (request.loc_location_id || request.requester_location_id) : request.requester_location_id;
@@ -1086,12 +1093,13 @@ router.get('/:id', async (req, res) => {
            AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0)
            AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)
            AND ca.asset_type = ?
-         ORDER BY (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
+         ORDER BY (ca.budget_type = ?) DESC,
+                  (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
                   (be.b_fun_id IS NOT NULL AND be.b_fun_id != '' AND be.b_fun_id != '0') DESC,
                   (be.sbu_id IS NOT NULL AND be.sbu_id != '' AND be.sbu_id != '0') DESC,
                   ca.id DESC
          LIMIT 1`,
-        [reqYear, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), request.asset_type || 0]
+        [reqYear, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), request.asset_type, Number(request.budget_type || 1)]
       );
       if (fallbackAllocs.length > 0) {
         const fa = fallbackAllocs[0];
@@ -1101,7 +1109,7 @@ router.get('/:id', async (req, res) => {
         availableBudgetInfo = {
           allocation_id: fa.id,
           entity_name: fa.entity_name || 'Department Budget',
-          asset_type_name: fa.alloc_asset_type_name || request.asset_type_name || 'Asset',
+          asset_type_name: fa.alloc_asset_type_name || request.asset_type_name || request.asset_type_display || 'Asset',
           year: fa.year,
           budgeted_amount: budgeted,
           committed_amount: committed,
@@ -1323,8 +1331,12 @@ router.post('/', (req, res, next) => {
              AND (be.b_fun_id IS NULL OR be.b_fun_id = '' OR be.b_fun_id = '0' OR FIND_IN_SET(?, REPLACE(be.b_fun_id, ' ', '')) > 0) 
              AND (be.loc_id IS NULL OR be.loc_id = '' OR be.loc_id = '0' OR FIND_IN_SET(?, REPLACE(be.loc_id, ' ', '')) > 0)
              AND (? IS NULL OR ca.budget_type = ?)
+             AND ca.asset_type = ?
              AND ca.status = 'Active'
-           ORDER BY (ca.asset_type = ?) DESC, (be.sbu_id IS NOT NULL) DESC, (be.b_fun_id IS NOT NULL) DESC, (be.loc_id IS NOT NULL) DESC LIMIT 1`,
+           ORDER BY (be.loc_id IS NOT NULL AND be.loc_id != '' AND be.loc_id != '0') DESC,
+                    (be.b_fun_id IS NOT NULL AND be.b_fun_id != '' AND be.b_fun_id != '0') DESC,
+                    (be.sbu_id IS NOT NULL AND be.sbu_id != '' AND be.sbu_id != '0') DESC,
+                    ca.id DESC LIMIT 1`,
           [activeYear, String(effSbuId || ''), String(effBfunId || ''), String(effLocId || ''), budget_type || null, budget_type || null, asset_type]
         );
         if (allocRows.length > 0) {
