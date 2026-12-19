@@ -1119,8 +1119,15 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// POST /api/requests - create new request
-router.post('/', upload.array('attachments', 10), async (req, res) => {
+// POST /api/requests - create new request (supports up to 25 attachments)
+router.post('/', (req, res, next) => {
+  upload.array('attachments', 25)(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ success: false, message: err.message || 'Attachment upload failed' });
+    }
+    next();
+  });
+}, async (req, res) => {
   try {
     let {
       asset_type, budget_allocation_id, expected_date, procurement,
