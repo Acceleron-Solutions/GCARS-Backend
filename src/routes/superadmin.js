@@ -760,13 +760,21 @@ router.get('/budget-entities', cfoOrAdmin, async (req, res) => {
   }
 });
 
-// POST /api/superadmin/budget-entities - create Budget Entity (Finance Head only)
+// POST /api/superadmin/budget-entities - create or update matching Budget Entity (Finance Head only)
 router.post('/budget-entities', financeHeadOnly, async (req, res) => {
   try {
     const sbu_id = req.body.sbu_id ? Number(req.body.sbu_id) : null;
     const b_fun_id = req.body.b_fun_id ? Number(req.body.b_fun_id) : null;
     const loc_id = req.body.loc_id ? Number(req.body.loc_id) : null;
     let entity_name = (req.body.entity_name || '').trim();
+
+    if (!entity_name) {
+      const parts = [];
+      if (sbu_id) { const [[r]] = await db.query('SELECT sbu_name FROM capex_master_sbu_master WHERE id = ?', [sbu_id]); if (r?.sbu_name) parts.push(r.sbu_name); }
+      if (b_fun_id) { const [[r]] = await db.query('SELECT b_func FROM capex_master_broad_function WHERE id = ?', [b_fun_id]); if (r?.b_func) parts.push(r.b_func); }
+      if (loc_id) { const [[r]] = await db.query('SELECT location FROM capex_master_location WHERE id = ?', [loc_id]); if (r?.location) parts.push(r.location); }
+      entity_name = parts.length ? parts.join('-') : 'ALL-ALL-ALL';
+    }
 
     const [dup] = await db.query(
       `SELECT id FROM capex_budget_entity
@@ -778,15 +786,19 @@ router.post('/budget-entities', financeHeadOnly, async (req, res) => {
       [sbu_id, b_fun_id, loc_id]
     );
     if (dup.length > 0) {
-      return res.status(409).json({ success: false, message: 'Budget Entity already exists for this SBU / Broad Function / Location combination!' });
-    }
-
-    if (!entity_name) {
-      const parts = [];
-      if (sbu_id) { const [[r]] = await db.query('SELECT sbu_name FROM capex_master_sbu_master WHERE id = ?', [sbu_id]); if (r?.sbu_name) parts.push(r.sbu_name); }
-      if (b_fun_id) { const [[r]] = await db.query('SELECT b_func FROM capex_master_broad_function WHERE id = ?', [b_fun_id]); if (r?.b_func) parts.push(r.b_func); }
-      if (loc_id) { const [[r]] = await db.query('SELECT location FROM capex_master_location WHERE id = ?', [loc_id]); if (r?.location) parts.push(r.location); }
-      entity_name = parts.length ? parts.join('-') : 'ALL-ALL-ALL';
+      await db.query(
+        `UPDATE capex_budget_entity
+         SET entity_name = ?, sbu_id = ?, b_fun_id = ?, loc_id = ?, status = 'Active', created_by = ?, updated_at = NOW()
+         WHERE id = ?`,
+        [entity_name, sbu_id, b_fun_id, loc_id, req.user?.id || null, dup[0].id]
+      );
+      return res.json({
+        success: true,
+        updated: true,
+        id: dup[0].id,
+        entity_name,
+        message: 'Similar budget entity already exists — updated existing entity!',
+      });
     }
 
     const [resIns] = await db.query(
